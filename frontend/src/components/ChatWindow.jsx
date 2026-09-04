@@ -1,20 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
 
 export default function ChatWindow({ 
   messages, 
   onSend, 
   isLoading, 
   onLoadSample, 
-  hasDocs 
+  hasDocs,
+  onDeleteMessage,
+  onClearMessages
 }) {
   const [input, setInput] = useState('');
   const [selectedCitation, setSelectedCitation] = useState(null);
   const scrollRef = useRef(null);
 
-  // Auto-scroll to bottom of chat logs when new messages arrive
+  // Auto-scroll to bottom when messages load/change or when loading
   useEffect(() => {
     if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      // Use requestAnimationFrame to ensure scroll happens after layout rendering
+      requestAnimationFrame(() => {
+        if (scrollRef.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
     }
   }, [messages, isLoading]);
 
@@ -40,6 +48,19 @@ export default function ChatWindow({
           <h2>Knowledge Retrieval Terminal</h2>
           <p>Retrieve and synthesize high-context knowledge from indexed files</p>
         </div>
+        {messages.length > 0 && onClearMessages && (
+          <button 
+            className="clear-chat-btn" 
+            onClick={onClearMessages}
+            title="Clear all chat history"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+            Clear Chat
+          </button>
+        )}
       </div>
 
       {/* Chat Messages Display Container */}
@@ -71,10 +92,20 @@ export default function ChatWindow({
                 {msg.role === 'user' ? '👨‍💻' : '🤖'}
               </div>
               <div className="message-content">
-                <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
-                
-
+                <ReactMarkdown>{msg.content}</ReactMarkdown>
               </div>
+              {onDeleteMessage && (
+                <button
+                  className="delete-msg-btn"
+                  title="Delete message"
+                  onClick={() => onDeleteMessage(index)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                </button>
+              )}
             </div>
           ))
         )}

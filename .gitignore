@@ -1,18 +1,21 @@
 # Environments
 .env
+*.env
+backend/.env
 .venv
 env/
 venv/
-ENV/
-env.bak/
-venv.bak/
 
-# Database
+# Database & Storage
 chroma/
+backend/chroma/
+data/
+backend/data/
 *.sqlite3
 
 # Python Cache
 __pycache__/
+backend/__pycache__/
 *.py[cod]
 *$py.class
 
@@ -21,7 +24,6 @@ frontend/node_modules/
 frontend/dist/
 
 # Local Data and Debug files
-data/
 debug_retrieval.py
 retrieval_output.txt
 retrival_output.txt

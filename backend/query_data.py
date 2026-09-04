@@ -1,18 +1,36 @@
 import argparse
 import os
+import sys
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from get_embedding_function import get_embedding_function
 
-# Load environment variables
-load_dotenv()
+# Reconfigure stdout to UTF-8 on Windows consoles to prevent UnicodeEncodeError on emojis
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
-CHROMA_PATH = "chroma"
+# Define absolute paths to ensure robustness across different starting directories
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
+
+# Load environment variables from backend or root
+load_dotenv(os.path.join(SCRIPT_DIR, ".env"))
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+
+CHROMA_PATH = os.path.join(SCRIPT_DIR, "chroma")
 
 PROMPT_TEMPLATE = """
-Answer the question based ONLY on the following context. If you cannot find the answer in the context, say "I could not find the answer in the provided documents." DO NOT make up information.
+You are an expert AI assistant. Answer the user's question accurately based ONLY on the following context.
+
+CRITICAL LANGUAGE RULE:
+- Detect the exact language of the user's question.
+- If the user's question is in ENGLISH, you MUST respond ENTIRELY IN ENGLISH. Do NOT use Hindi or Hinglish words.
+- If the user's question is in HINDI or HINGLISH, respond in Hindi / Hinglish.
+
+If the context does not contain enough information to answer the question, clearly state: "I could not find the answer in the provided documents."
+DO NOT make up or assume any information not explicitly stated in the context.
 
 Context:
 {context}
@@ -48,14 +66,18 @@ def query_rag(query_text: str):
     embedding_function = get_embedding_function()
     db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
 
-    # Search the DB (retrieve top 5 matching chunks)
+    # Search the DB (retrieve top 5 matching chunks with distance scores)
     results = db.similarity_search_with_score(query_text, k=5)
     
-    if len(results) == 0:
-        return "🔍 No matching documents found in the database."
+    # Filter out chunks with low similarity (distance > 1.75)
+    MAX_DISTANCE = 1.75
+    relevant_results = [(doc, score) for doc, score in results if score <= MAX_DISTANCE]
 
-    # Build context from retrieved chunks
-    context_text = "\n\n---\n\n".join([doc.page_content for doc, _score in results])
+    if len(relevant_results) == 0:
+        return "🔍 I could not find any relevant information matching your query in the provided documents."
+
+    # Build context from relevant chunks
+    context_text = "\n\n---\n\n".join([doc.page_content for doc, _score in relevant_results])
     
     # Format the prompt
     prompt_template = ChatPromptTemplate.from_template(PROMPT_TEMPLATE)
@@ -63,7 +85,7 @@ def query_rag(query_text: str):
 
     # Load Groq LLM
     model = ChatGroq(
-        model="llama-3.1-8b-instant", 
+        model="openai/gpt-oss-20b", 
         groq_api_key=groq_key,
         temperature=0.2
     )
@@ -72,23 +94,7 @@ def query_rag(query_text: str):
     response_metadata = model.invoke(prompt)
     response_text = response_metadata.content
 
-    # Collect source details for citations
-    sources = []
-    for doc, _score in results:
-        doc_id = doc.metadata.get("id")
-        if doc_id:
-            # Format nicely: filename (e.g., data/rules.pdf -> rules.pdf)
-            source_file = os.path.basename(doc.metadata.get("source", "unknown"))
-            page = doc.metadata.get("page", 0) + 1  # 0-indexed page in PyPDF, make it 1-indexed for humans
-            sources.append(f"{source_file} (Page {page})")
-    
-    # De-duplicate sources list
-    unique_sources = list(set(sources))
-    
-    # Format and append sources to response
-    formatted_sources = "\n📚 Sources:\n" + "\n".join([f"- {s}" for s in unique_sources])
-    
-    return f"{response_text}\n\n{formatted_sources}"
+    return response_text
 
 
 if __name__ == "__main__":

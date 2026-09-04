@@ -134,6 +134,23 @@ export default function App() {
     }
   };
 
+  // Delete a specific message or Q&A pair by index
+  const handleDeleteMessage = (indexToDelete) => {
+    setMessages(prev => {
+      const targetMsg = prev[indexToDelete];
+      // If user question has a matching assistant response right after it, delete both together
+      if (targetMsg && targetMsg.role === 'user' && prev[indexToDelete + 1] && prev[indexToDelete + 1].role === 'assistant') {
+        return prev.filter((_, idx) => idx !== indexToDelete && idx !== indexToDelete + 1);
+      }
+      return prev.filter((_, idx) => idx !== indexToDelete);
+    });
+  };
+
+  // Clear all messages
+  const handleClearMessages = () => {
+    setMessages([]);
+  };
+
   // load sample documentation handler
   const handleLoadSample = async () => {
     setIsUploading(true);
@@ -185,9 +202,14 @@ export default function App() {
         };
         setMessages(prev => [...prev, assistantMessage]);
       } else {
+        let errDetail = 'The retrieval synthesis system encountered an internal execution exception.';
+        try {
+          const errorData = await response.json();
+          if (errorData.detail) errDetail = errorData.detail;
+        } catch (_) {}
         const assistantMessage = {
           role: 'assistant',
-          content: '❌ **Quantum Core Connection Fault:** The retrieval synthesis system encountered an internal execution exception.',
+          content: `❌ **Quantum Core Connection Fault:** ${errDetail}`,
           sources: []
         };
         setMessages(prev => [...prev, assistantMessage]);
@@ -221,6 +243,8 @@ export default function App() {
         isLoading={isLoading}
         onLoadSample={handleLoadSample}
         hasDocs={stats.chunk_count > 0}
+        onDeleteMessage={handleDeleteMessage}
+        onClearMessages={handleClearMessages}
       />
     </div>
   );

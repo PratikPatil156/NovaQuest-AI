@@ -1,14 +1,16 @@
 import argparse
 import os
 import shutil
-from langchain_community.document_loaders import PyPDFDirectoryLoader, DirectoryLoader, TextLoader
+from langchain_community.document_loaders import PyPDFDirectoryLoader, DirectoryLoader, TextLoader, PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
 from get_embedding_function import get_embedding_function
 
-CHROMA_PATH = "chroma"
-DATA_PATH = "data"
+# Define absolute paths to ensure robustness across different starting directories
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+CHROMA_PATH = os.path.join(SCRIPT_DIR, "chroma")
+DATA_PATH = os.path.join(SCRIPT_DIR, "data")
 
 def main():
     # Check if database should be cleared (using --reset flag)
@@ -41,37 +43,80 @@ def main():
     add_to_chroma(chunks)
 
 
+def load_single_document(file_path: str) -> list[Document]:
+    """Loads a single document with robust error and encoding handling."""
+    if file_path.lower().endswith(".pdf"):
+        try:
+            loader = PyPDFLoader(file_path)
+            return loader.load()
+        except Exception as e:
+            print(f"Error loading PDF {file_path}: {e}")
+            return []
+    
+    # Text / Markdown loading
+    encodings = ["utf-8", "latin-1", "cp1252", "utf-16"]
+    for enc in encodings:
+        try:
+            loader = TextLoader(file_path, encoding=enc)
+            return loader.load()
+        except UnicodeDecodeError:
+            continue
+        except Exception as e:
+            print(f"Error loading file {file_path} with {enc}: {e}")
+            break
+            
+    print(f"Failed to decode text file {file_path} with any common encoding.")
+    return []
+
+
+def delete_document_chunks(filename: str):
+    """Deletes all chunks associated with a specific filename from ChromaDB."""
+    try:
+        db = Chroma(
+            persist_directory=CHROMA_PATH, 
+            embedding_function=get_embedding_function()
+        )
+        # Fetch all metadata from DB
+        db_data = db.get(include=["metadatas"])
+        ids_to_delete = []
+        if db_data["metadatas"]:
+            for idx, meta in enumerate(db_data["metadatas"]):
+                if meta and "source" in meta:
+                    source_file = meta["source"].replace('\\', '/').split('/')[-1]
+                    if source_file.lower() == filename.lower():
+                        ids_to_delete.append(db_data["ids"][idx])
+        
+        if ids_to_delete:
+            db.delete(ids=ids_to_delete)
+            print(f"Deleted {len(ids_to_delete)} existing chunks for {filename} from Chroma.")
+            return len(ids_to_delete)
+        return 0
+    except Exception as e:
+        print(f"Error deleting chunks for {filename}: {e}")
+        return 0
+
+
 def load_documents():
     documents = []
-    
-    # Load PDFs if any exist
     if os.path.exists(DATA_PATH):
-        pdf_loader = PyPDFDirectoryLoader(DATA_PATH)
-        pdf_docs = pdf_loader.load()
-        documents.extend(pdf_docs)
-        if pdf_docs:
-            print(f"Loaded {len(pdf_docs)} pages from PDF documents.")
-
-        # Load Text / Markdown files if any exist
-        txt_loader = DirectoryLoader(DATA_PATH, glob="*.txt", loader_cls=TextLoader)
-        txt_docs = txt_loader.load()
-        documents.extend(txt_docs)
-        if txt_docs:
-            print(f"Loaded {len(txt_docs)} text documents.")
-
-        md_loader = DirectoryLoader(DATA_PATH, glob="*.md", loader_cls=TextLoader)
-        md_docs = md_loader.load()
-        documents.extend(md_docs)
-        if md_docs:
-            print(f"Loaded {len(md_docs)} markdown documents.")
-
+        for filename in os.listdir(DATA_PATH):
+            file_path = os.path.join(DATA_PATH, filename)
+            if not os.path.isfile(file_path):
+                continue
+            ext = os.path.splitext(filename)[1].lower()
+            if ext in [".pdf", ".txt", ".md"]:
+                loaded = load_single_document(file_path)
+                if loaded:
+                    documents.extend(loaded)
+                    print(f"Loaded {len(loaded)} chunks/pages from {filename}")
     return documents
+
 
 
 def split_documents(documents: list[Document]):
     text_splitter = RecursiveCharacterTextSplitter(
-        chunk_size=400,
-        chunk_overlap=40,
+        chunk_size=1000,
+        chunk_overlap=150,
         length_function=len,
         is_separator_regex=False,
     )

@@ -2,18 +2,39 @@
 
 A self-hosted, privacy-first **Retrieval-Augmented Generation (RAG)** platform designed to query and analyze documents (such as resumes, project documentation, or technical manuals) using local embeddings and high-speed open-source language models. 
 
-This project features a high-performance **FastAPI backend**, a modern **React + Vite frontend dashboard**, and a local **ChromaDB vector database**.
+This project features a high-performance **FastAPI backend**, a modern **React + Vite frontend dashboard** with rich Markdown rendering, and a local **ChromaDB vector database**.
 
 ---
 
 ## 🚀 Key Features
 
 *   **Multilingual Semantic Search:** Uses `paraphrase-multilingual-MiniLM-L12-v2` local embeddings to support queries in **English, Hindi, and Hinglish** (e.g., *"mene internship kiya hai kya?"*) matched against English documents.
-*   **Cost-Free Inference:** Powered by **Groq API** (`llama-3.1-8b-instant`) for ultra-fast response times and **HuggingFace** for free, local vector embedding generation (runs entirely on CPU).
+*   **Cost-Free High-Speed Inference:** Powered by **Groq API** (`openai/gpt-oss-20b`) for ultra-fast, high-accuracy response generation and **HuggingFace** for free, local vector embedding generation (runs entirely on CPU).
+*   **Rich UI & Markdown Support:** React frontend with inline Markdown parsing for bold text, bullet lists, code blocks, and structured responses.
 *   **High Precision Chunking:** Optimized text splitting (`chunk_size=400`, `chunk_overlap=40`) to prevent context bleed between dense sections (ideal for parsing resumes and technical logs).
 *   **Strict Grounding (Anti-Hallucination):** Prompts are constrained to answer questions *only* if the facts exist in the retrieved context. If the data isn't found, the system cleanly states it rather than hallucinating answers.
-*   **Persistent Chat History:** Integrated client-side storage (`localStorage`) so your conversations survive browser refreshes or server restarts.
-*   **Interactive Dashboard:** A dark-themed React dashboard featuring connection indicators, managed files viewer, and drag-and-drop file upload.
+*   **Persistent Chat History:** Integrated client-side storage (`localStorage`) so your conversations survive browser refreshes or server restarts with automatic scroll positioning.
+*   **Unit Testing Suite:** Includes automated test suite (`test_rag.py`) for verifying chunk ID calculation and metadata fallback safety using `pytest`.
+
+---
+
+## 📁 Project Architecture & Structure
+
+```
+NovaQuest-AI/
+├── backend/                  # FastAPI Server & Python RAG Pipeline
+│   ├── api.py                # FastAPI Web Server & API Endpoints
+│   ├── get_embedding_function.py # Local HuggingFace Embedding Function
+│   ├── populate_database.py   # Document Chunking & ChromaDB Vector Indexing
+│   ├── query_data.py          # CLI Terminal Interface for RAG Queries
+│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunk ID Calculations
+│   ├── requirements.txt      # Python Dependencies
+│   ├── chroma/               # Persistent Local Vector Database
+│   └── data/                 # Source Document Storage Directory
+├── frontend/                 # React.js + Vite Web Application Dashboard
+├── .env                      # Environment Configuration & Groq API Key
+└── README.md                 # Project Documentation
+```
 
 ---
 
@@ -28,13 +49,14 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 2. Create/edit the `.env` file in the root directory and add your key:
     ```env
     GROQ_API_KEY=gsk_your_groq_api_key_here
-    CHROMA_PATH=chroma
-    DATA_PATH=data
     ```
 
 ### Step 2: Start the FastAPI Backend (Terminal 1)
-Open a terminal in the project root directory and run:
+Open a terminal in the `backend` folder and run:
 ```bash
+# Enter backend directory
+cd backend
+
 # Install backend dependencies
 pip install -r requirements.txt
 
@@ -56,5 +78,6 @@ npm install
 npm run dev
 ```
 *The React UI will launch on `http://localhost:5173`. Open this URL in your web browser to start chatting!*
+
 
 

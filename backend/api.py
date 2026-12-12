@@ -37,7 +37,6 @@ load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 CHROMA_PATH = os.path.join(SCRIPT_DIR, "chroma")
 DATA_PATH = os.path.join(SCRIPT_DIR, "data")
-SAMPLES_PATH = os.path.join(SCRIPT_DIR, "samples")
 WORKSPACES_PATH = os.path.join(SCRIPT_DIR, "workspaces")
 
 # Ensure folders exist
@@ -450,42 +449,6 @@ async def reset_database(current_user: dict = Depends(get_current_user)):
     except Exception as e:
         print(f"Reset error: {e}")
         raise HTTPException(status_code=500, detail="Failed to reset database.")
-
-
-@app.post("/api/load-sample")
-async def load_sample(current_user: dict = Depends(get_current_user)):
-    """Load the default Zero-G guidelines into the user's vector store as sample content."""
-    user_data_path, user_chroma_path = get_user_workspace(current_user)
-    sample_filename = "project_zerog_rules.md"
-    sample_template_path = os.path.join(SAMPLES_PATH, sample_filename)
-    sample_target_path = os.path.join(user_data_path, sample_filename)
-
-    if not os.path.exists(sample_template_path) and not os.path.exists(sample_target_path):
-        raise HTTPException(status_code=404, detail="Sample guide file not found on disk.")
-
-    try:
-        if os.path.exists(sample_template_path) and not os.path.exists(sample_target_path):
-            os.makedirs(user_data_path, exist_ok=True)
-            shutil.copy2(sample_template_path, sample_target_path)
-
-        _, doc_list = get_db_stats_helper(chroma_path=user_chroma_path)
-        if sample_filename.lower() not in {d.lower() for d in doc_list}:
-            loaded_docs = load_single_document(sample_target_path)
-            if loaded_docs:
-                chunks = split_documents(loaded_docs)
-                if chunks:
-                    add_to_chroma(chunks, chroma_path=user_chroma_path)
-
-        chunk_count, updated_docs = get_db_stats_helper(chroma_path=user_chroma_path)
-        return {
-            "status": "success",
-            "message": "Loaded zero-gravity guidelines sample file.",
-            "chunk_count": chunk_count,
-            "documents": updated_docs,
-        }
-    except Exception as e:
-        print(f"Sample loading error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to load sample guide.")
 
 
 if __name__ == "__main__":

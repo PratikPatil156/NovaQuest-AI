@@ -268,33 +268,6 @@ export default function App() {
     setMessages([]);
   };
 
-  // Load sample documentation handler
-  const handleLoadSample = async () => {
-    setIsUploading(true);
-    try {
-      const response = await authFetch('/api/load-sample', {
-        method: 'POST',
-      });
-
-      if (response.ok) {
-        const result = await response.json();
-        setStats(prev => ({
-          ...prev,
-          connected: true,
-          chunk_count: result.chunk_count,
-          documents: result.documents
-        }));
-      } else if (response.status !== 401) {
-        const errorData = await response.json();
-        alert(`Failed to load sample: ${errorData.detail || 'Unknown error'}`);
-      }
-    } catch (error) {
-      console.error('Error loading sample guide:', error);
-    } finally {
-      setIsUploading(false);
-    }
-  };
-
   // Chat prompting query execution
   const handleSend = async (queryText) => {
     const userMessage = { id: createMessageId(), role: 'user', content: queryText };
@@ -378,7 +351,6 @@ export default function App() {
         messages={messages}
         onSend={handleSend}
         isLoading={isLoading}
-        onLoadSample={handleLoadSample}
         hasDocs={stats.chunk_count > 0}
         onDeleteMessage={handleDeleteMessage}
         onClearMessages={handleClearMessages}

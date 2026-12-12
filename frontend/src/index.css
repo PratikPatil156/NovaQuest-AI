@@ -610,51 +610,6 @@ body {
   margin: 0 auto 24px auto;
 }
 
-.quickstart-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  max-width: 480px;
-  margin: 0 auto;
-  gap: 14px;
-}
-
-.quickstart-card {
-  width: 100%;
-  font-family: inherit;
-  background: rgba(13, 17, 27, 0.78);
-  border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 18px 20px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.quickstart-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--accent-cyan);
-  background: var(--bg-glass-hover);
-  box-shadow: var(--shadow-neon);
-}
-
-.quickstart-card-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-family: var(--font-display);
-  font-weight: 600;
-  font-size: 0.98rem;
-  color: var(--accent-cyan);
-  margin-bottom: 6px;
-}
-
-.quickstart-card p {
-  font-size: 0.84rem;
-  color: var(--text-secondary);
-  margin: 0;
-  line-height: 1.45;
-}
-
 /* Chat Messages */
 .message-row {
   display: flex;
@@ -874,49 +829,6 @@ body {
   width: 100%;
 }
 
-/* Citations Badges */
-.citations-section {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-.citations-title {
-  font-size: 0.72rem;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.citations-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.citation-tag {
-  background: rgba(3, 226, 255, 0.06);
-  border: 1px solid rgba(3, 226, 255, 0.15);
-  color: var(--accent-blue);
-  font-size: 0.72rem;
-  font-weight: 500;
-  padding: 3px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.citation-tag:hover {
-  background: rgba(3, 226, 255, 0.12);
-  border-color: var(--accent-blue);
-  transform: translateY(-1px);
-}
-
 /* Loading Typist Dots Indicator */
 .typing-indicator {
   display: flex;
@@ -1024,80 +936,6 @@ body {
   color: var(--text-muted);
   margin-top: 8px;
   letter-spacing: 0.2px;
-}
-
-/* Modals & Popovers for Citation details */
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.75);
-  backdrop-filter: blur(4px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  animation: fade-in 0.25s ease;
-}
-
-.modal {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 16px;
-  width: 90%;
-  max-width: 500px;
-  padding: 24px;
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-  animation: scale-up 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  border-bottom: 1px solid var(--border-color);
-  padding-bottom: 12px;
-}
-
-.modal-header h4 {
-  font-family: var(--font-display);
-  font-size: 1.15rem;
-  color: var(--accent-blue);
-  font-weight: 600;
-}
-
-.modal-close {
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 1.2rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.modal-close:hover {
-  color: var(--text-primary);
-}
-
-.modal-body {
-  font-size: 0.88rem;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
-.citation-snippet-box {
-  background: var(--bg-tertiary);
-  border-left: 3px solid var(--accent-blue);
-  padding: 12px;
-  border-radius: 0 8px 8px 0;
-  margin-top: 10px;
-  font-style: italic;
-  color: var(--text-primary);
 }
 
 /* Animations */

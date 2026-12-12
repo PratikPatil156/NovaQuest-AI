@@ -29,9 +29,8 @@ NovaQuest-AI/
 │   ├── get_embedding_function.py # Local HuggingFace Embedding Function
 │   ├── populate_database.py   # Document Chunking & ChromaDB Vector Indexing
 │   ├── query_data.py          # CLI Terminal Interface for RAG Queries
-│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunking, Safety & Citations
+│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunking, Hybrid Search, Safety & Auth
 │   ├── requirements.txt      # Python Dependencies
-│   ├── samples/              # Built-in Sample Knowledge Base Templates
 │   ├── chroma/               # Persistent Local Vector Database
 │   └── data/                 # Source Document Storage Directory
 ├── frontend/                 # React.js + Vite Web Application Dashboard

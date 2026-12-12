@@ -19,7 +19,6 @@ requests
 # Environment & Testing
 python-dotenv
 pytest
-watchdog
 
 # Authentication
 bcrypt

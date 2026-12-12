@@ -5,11 +5,15 @@ import os
 import re
 import sys
 from dotenv import load_dotenv
-from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from get_embedding_function import get_embedding_function
+from pgvector_store import (
+    is_postgres_enabled,
+    pg_fetch_all_chunks,
+    pg_similarity_search,
+)
 
 # Reconfigure stdout to UTF-8 on Windows consoles to prevent UnicodeEncodeError on emojis
 if hasattr(sys.stdout, "reconfigure"):
@@ -154,21 +158,16 @@ def bm25_rank_documents(
     return scored
 
 
-def hybrid_retrieve(
-    db: Chroma,
+def fuse_hybrid_results(
+    vector_candidates: list[tuple[Document, float]],
+    all_docs: list[str],
+    all_metas: list[dict],
     query_text: str,
     k: int = 10,
     max_distance: float = MAX_DISTANCE,
 ) -> list[tuple[Document, float]]:
-    """Combine Chroma dense vector search with BM25 lexical ranking via Reciprocal Rank Fusion."""
-    # 1. Dense vector retrieval
-    vector_candidates = db.similarity_search_with_score(query_text, k=max(k * 2, 20))
+    """Combine dense vector candidates and BM25 lexical ranking via Reciprocal Rank Fusion."""
     relevant_vector = [(doc, score) for doc, score in vector_candidates if score <= max_distance]
-
-    # 2. Sparse BM25 retrieval over indexed chunks (includes filename context)
-    db_data = db.get(include=["documents", "metadatas"])
-    all_docs = db_data.get("documents") or []
-    all_metas = db_data.get("metadatas") or [{} for _ in all_docs]
     bm25_ranked = bm25_rank_documents(query_text, all_docs, all_metas)
 
     if not relevant_vector and not bm25_ranked:
@@ -178,7 +177,6 @@ def hybrid_retrieve(
     fused_scores: dict[str, float] = {}
     best_docs: dict[str, tuple[Document, float]] = {}
 
-    # Track vector ranks deduplicated by normalized content
     v_rank = 0
     for doc, dist in relevant_vector:
         content_key = (doc.page_content or "").strip()
@@ -188,9 +186,8 @@ def hybrid_retrieve(
         best_docs[content_key] = (doc, float(dist))
         fused_scores[content_key] = fused_scores.get(content_key, 0.0) + (1.0 / (rrf_k + v_rank))
 
-    # Track top BM25 ranks deduplicated by normalized content
     l_rank = 0
-    for idx, bm25_score in bm25_ranked:
+    for idx, _bm25_score in bm25_ranked:
         content_text = all_docs[idx] or ""
         content_key = content_text.strip()
         if not content_key:
@@ -206,6 +203,20 @@ def hybrid_retrieve(
 
     ranked_keys = sorted(fused_scores.keys(), key=lambda key: fused_scores[key], reverse=True)
     return [best_docs[key] for key in ranked_keys[:k]]
+
+
+def hybrid_retrieve(
+    db,
+    query_text: str,
+    k: int = 10,
+    max_distance: float = MAX_DISTANCE,
+) -> list[tuple[Document, float]]:
+    """Combine Chroma dense vector search with BM25 lexical ranking via Reciprocal Rank Fusion."""
+    vector_candidates = db.similarity_search_with_score(query_text, k=max(k * 2, 20))
+    db_data = db.get(include=["documents", "metadatas"])
+    all_docs = db_data.get("documents") or []
+    all_metas = db_data.get("metadatas") or [{} for _ in all_docs]
+    return fuse_hybrid_results(vector_candidates, all_docs, all_metas, query_text, k=k, max_distance=max_distance)
 
 
 def extract_sources(relevant_results) -> list[dict]:
@@ -237,8 +248,9 @@ def execute_rag_query(
     k: int = 10,
     max_distance: float = MAX_DISTANCE,
     chroma_path: str = CHROMA_PATH,
+    workspace_id: str = "guest",
 ) -> dict:
-    """Execute hybrid retrieval against ChromaDB and synthesize a grounded answer via Groq."""
+    """Execute hybrid retrieval against Neon pgvector or ChromaDB and synthesize a grounded answer via Groq."""
     groq_key = os.getenv("GROQ_API_KEY")
     if not groq_key or groq_key == "your_groq_api_key_here":
         return {
@@ -246,15 +258,29 @@ def execute_rag_query(
             "sources": [],
         }
 
-    if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
-        return {
-            "answer": "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
-            "sources": [],
-        }
+    if is_postgres_enabled():
+        all_docs, all_metas = pg_fetch_all_chunks(workspace_id)
+        if not all_docs:
+            return {
+                "answer": "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
+                "sources": [],
+            }
+        vector_candidates = pg_similarity_search(query_text, workspace_id, k=max(k * 2, 20))
+        relevant_results = fuse_hybrid_results(
+            vector_candidates, all_docs, all_metas, query_text, k=k, max_distance=max_distance
+        )
+    else:
+        if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
+            return {
+                "answer": "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
+                "sources": [],
+            }
 
-    embedding_function = get_embedding_function()
-    db = Chroma(persist_directory=chroma_path, embedding_function=embedding_function)
-    relevant_results = hybrid_retrieve(db, query_text, k=k, max_distance=max_distance)
+        from langchain_chroma import Chroma
+
+        embedding_function = get_embedding_function()
+        db = Chroma(persist_directory=chroma_path, embedding_function=embedding_function)
+        relevant_results = hybrid_retrieve(db, query_text, k=k, max_distance=max_distance)
 
     if not relevant_results:
         return {

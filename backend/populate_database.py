@@ -1,10 +1,9 @@
 import argparse
 import os
 import shutil
-from langchain_community.document_loaders import PyPDFDirectoryLoader, DirectoryLoader, TextLoader, PyPDFLoader
+from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
-from langchain_chroma import Chroma
 from get_embedding_function import get_embedding_function
 
 # Define absolute paths to ensure robustness across different starting directories
@@ -100,6 +99,8 @@ def delete_document_chunks(filename: str, chroma_path: str = CHROMA_PATH):
     try:
         if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
             return 0
+        from langchain_chroma import Chroma
+
         db = Chroma(
             persist_directory=chroma_path,
             embedding_function=get_embedding_function()
@@ -155,6 +156,8 @@ def split_documents(documents: list[Document]):
 
 def add_to_chroma(chunks: list[Document], chroma_path: str = CHROMA_PATH):
     # Load the existing database
+    from langchain_chroma import Chroma
+
     os.makedirs(chroma_path, exist_ok=True)
     db = Chroma(
         persist_directory=chroma_path, 

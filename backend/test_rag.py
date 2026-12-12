@@ -8,6 +8,7 @@ from auth import (
     decode_access_token,
     get_user_by_id,
 )
+from pgvector_store import _vector_literal, get_database_url, is_postgres_enabled
 from populate_database import (
     calculate_chunk_ids,
     resolve_safe_data_path,
@@ -168,4 +169,15 @@ def test_user_registration_validation(tmp_path, name, email, password):
     db_file = str(tmp_path / "test_users_validation.db")
     with pytest.raises(ValueError):
         create_user(name, email, password, db_path=db_file)
+
+
+def test_pgvector_url_normalization_and_literal(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    assert is_postgres_enabled() is False
+    assert get_database_url() == ""
+
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@ep-cool.neon.tech/neondb?sslmode=require")
+    assert is_postgres_enabled() is True
+    assert get_database_url().startswith("postgresql://")
+    assert _vector_literal([0.1, -0.25, 1]) == "[0.10000000,-0.25000000,1.00000000]"
 

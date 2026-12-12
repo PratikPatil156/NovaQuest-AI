@@ -25,15 +25,18 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 NovaQuest-AI/
 ├── backend/                  # FastAPI Server & Python RAG Pipeline
 │   ├── api.py                # FastAPI Web Server & API Endpoints
-│   ├── auth.py               # SQLite User Store, Bcrypt Hashing & JWT Auth
-│   ├── get_embedding_function.py # Local HuggingFace Embedding Function
+│   ├── auth.py               # User Store (SQLite / Neon Postgres), Bcrypt & JWT Auth
+│   ├── pgvector_store.py     # Neon PostgreSQL + pgvector Storage & Similarity Search
+│   ├── get_embedding_function.py # Local HuggingFace or API Endpoint Embeddings
 │   ├── populate_database.py   # Document Chunking & ChromaDB Vector Indexing
-│   ├── query_data.py          # CLI Terminal Interface for RAG Queries
+│   ├── query_data.py          # Hybrid Retriever (Vector + BM25 RRF) & CLI Interface
 │   ├── test_rag.py           # Unit Test Suite (pytest) for Chunking, Hybrid Search, Safety & Auth
-│   ├── requirements.txt      # Python Dependencies
+│   ├── requirements.txt      # Full Local Python Dependencies
+│   ├── requirements-render.txt # Lightweight Render Free-Tier Dependencies
 │   ├── chroma/               # Persistent Local Vector Database
 │   └── data/                 # Source Document Storage Directory
 ├── frontend/                 # React.js + Vite Web Application Dashboard
+├── render.yaml               # Render Blueprint (API + Static Frontend)
 ├── .env                      # Environment Configuration & Groq API Key
 └── README.md                 # Project Documentation
 ```
@@ -80,6 +83,16 @@ npm install
 npm run dev
 ```
 *The React UI will launch on `http://localhost:5173`. Open this URL in your web browser to start chatting!*
+
+---
+
+## ☁️ Deploy on Render + Neon (Free Tier)
+
+1. Create a **Neon PostgreSQL** database at [neon.tech](https://neon.tech) and copy its connection string (`DATABASE_URL`).
+2. Get a **HuggingFace Read Token** at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (`HF_API_TOKEN`) so embeddings run via API within Render's 512 MB RAM limit.
+3. On [Render](https://render.com), choose **New → Blueprint** and connect your GitHub repo (`render.yaml` is included):
+   - **`novaquest-api` (Web Service):** Set `GROQ_API_KEY`, `DATABASE_URL`, `HF_API_TOKEN`, and `FRONTEND_URL` (your static site URL, e.g. `https://novaquest-web.onrender.com`).
+   - **`novaquest-web` (Static Site):** Set `VITE_API_URL` to your backend service URL (e.g. `https://novaquest-api.onrender.com`).
 
 
 

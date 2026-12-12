@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiUrl } from '../api';
 
 export default function AuthPage({ onAuthSuccess }) {
   const [mode, setMode] = useState('signin'); // 'signin' | 'signup'
@@ -46,7 +47,7 @@ export default function AuthPage({ onAuthSuccess }) {
         ? { name: name.trim(), email: trimmedEmail, password }
         : { email: trimmedEmail, password };
 
-      const response = await fetch(endpoint, {
+      const response = await fetch(apiUrl(endpoint), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -60,7 +61,7 @@ export default function AuthPage({ onAuthSuccess }) {
 
       onAuthSuccess(data.access_token, data.user);
     } catch {
-      setError('Unable to reach the backend server. Ensure FastAPI is running on port 8000.');
+      setError('Unable to reach the backend server. Please verify the API service is running.');
     } finally {
       setIsSubmitting(false);
     }
@@ -70,7 +71,7 @@ export default function AuthPage({ onAuthSuccess }) {
     setError('');
     setIsSubmitting(true);
     try {
-      const response = await fetch('/api/auth/guest', { method: 'POST' });
+      const response = await fetch(apiUrl('/api/auth/guest'), { method: 'POST' });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         setError(data.detail || 'Could not start guest session.');
@@ -78,7 +79,7 @@ export default function AuthPage({ onAuthSuccess }) {
       }
       onAuthSuccess(data.access_token, data.user);
     } catch {
-      setError('Unable to reach the backend server. Ensure FastAPI is running on port 8000.');
+      setError('Unable to reach the backend server. Please verify the API service is running.');
     } finally {
       setIsSubmitting(false);
     }

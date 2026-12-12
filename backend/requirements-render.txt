@@ -1,0 +1,19 @@
+# Lightweight Render Free-Tier Dependencies (uses HF_API_TOKEN + Neon pgvector, no local PyTorch)
+langchain
+langchain-community
+langchain-groq
+langchain-huggingface
+huggingface_hub
+pypdf
+psycopg[binary]
+
+# FastAPI Web Server
+fastapi
+uvicorn
+python-multipart
+requests
+
+# Environment & Authentication
+python-dotenv
+bcrypt
+PyJWT

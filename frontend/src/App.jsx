@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Sidebar from './components/Sidebar';
 import ChatWindow from './components/ChatWindow';
 import AuthPage from './components/AuthPage';
+import { apiUrl } from './api';
 
 const TOKEN_STORAGE_KEY = 'novaquest_auth_token';
 const USER_STORAGE_KEY = 'novaquest_auth_user';
@@ -75,7 +76,7 @@ export default function App() {
     if (token) {
       headers.set('Authorization', `Bearer ${token}`);
     }
-    const response = await fetch(url, { ...options, headers });
+    const response = await fetch(apiUrl(url), { ...options, headers });
     if (response.status === 401) {
       handleLogout();
     }
@@ -91,7 +92,7 @@ export default function App() {
 
     const verifySession = async () => {
       try {
-        const response = await fetch('/api/auth/me', {
+        const response = await fetch(apiUrl('/api/auth/me'), {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (!isMounted) return;

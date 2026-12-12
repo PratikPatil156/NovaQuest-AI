@@ -11,14 +11,25 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-USERS_DB_PATH = os.path.join(SCRIPT_DIR, "users.db")
-JWT_SECRET_FILE = os.path.join(SCRIPT_DIR, ".jwt_secret")
+STORAGE_ROOT = (os.getenv("RENDER_DISK_PATH") or "").strip() or SCRIPT_DIR
+USERS_DB_PATH = os.path.join(STORAGE_ROOT, "users.db")
+JWT_SECRET_FILE = os.path.join(STORAGE_ROOT, ".jwt_secret")
 JWT_ALGORITHM = "HS256"
 TOKEN_EXPIRE_HOURS = 24 * 7
 GUEST_EXPIRE_HOURS = 24
 
 _EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _get_database_url(db_path: str | None = None) -> str:
+    """Return PostgreSQL URL unless an explicit SQLite db_path override was passed (e.g. in tests)."""
+    if db_path is not None and db_path != USERS_DB_PATH:
+        return ""
+    url = (os.getenv("DATABASE_URL") or "").strip()
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    return url
 
 
 def get_jwt_secret() -> str:
@@ -33,6 +44,7 @@ def get_jwt_secret() -> str:
             if stored:
                 return stored
 
+    os.makedirs(os.path.dirname(JWT_SECRET_FILE), exist_ok=True)
     generated = secrets.token_hex(32)
     with open(JWT_SECRET_FILE, "w", encoding="utf-8") as f:
         f.write(generated)
@@ -40,19 +52,29 @@ def get_jwt_secret() -> str:
 
 
 def init_users_db(db_path: str = USERS_DB_PATH) -> None:
-    """Ensure the SQLite users table exists."""
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                email TEXT NOT NULL UNIQUE,
-                password_hash TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """
+    """Ensure the users table exists in Neon PostgreSQL or local SQLite."""
+    pg_url = _get_database_url(db_path)
+    ddl = """
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
         )
+    """
+    if pg_url:
+        import psycopg
+
+        with psycopg.connect(pg_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(ddl)
+            conn.commit()
+        return
+
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(ddl)
         conn.commit()
 
 
@@ -93,16 +115,31 @@ def create_user(name: str, email: str, password: str, db_path: str = USERS_DB_PA
     user_id = uuid.uuid4().hex
     created_at = datetime.now(timezone.utc).isoformat()
     pw_hash = hash_password(password)
+    pg_url = _get_database_url(db_path)
 
-    try:
-        with sqlite3.connect(db_path) as conn:
-            conn.execute(
-                "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-                (user_id, clean_name, clean_email, pw_hash, created_at),
-            )
-            conn.commit()
-    except sqlite3.IntegrityError as exc:
-        raise ValueError("An account with this email already exists.") from exc
+    if pg_url:
+        import psycopg
+
+        try:
+            with psycopg.connect(pg_url) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (%s, %s, %s, %s, %s)",
+                        (user_id, clean_name, clean_email, pw_hash, created_at),
+                    )
+                conn.commit()
+        except psycopg.errors.UniqueViolation as exc:
+            raise ValueError("An account with this email already exists.") from exc
+    else:
+        try:
+            with sqlite3.connect(db_path) as conn:
+                conn.execute(
+                    "INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (user_id, clean_name, clean_email, pw_hash, created_at),
+                )
+                conn.commit()
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("An account with this email already exists.") from exc
 
     return {
         "id": user_id,
@@ -113,18 +150,30 @@ def create_user(name: str, email: str, password: str, db_path: str = USERS_DB_PA
 
 
 def authenticate_user(email: str, password: str, db_path: str = USERS_DB_PATH) -> dict | None:
-    """Verify credentials against SQLite and return user dict, or None on mismatch."""
+    """Verify credentials against database and return user dict, or None on mismatch."""
     clean_email = (email or "").strip().lower()
     if not clean_email or not password:
         return None
 
     init_users_db(db_path)
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT id, name, email, password_hash FROM users WHERE email = ?",
-            (clean_email,),
-        ).fetchone()
+    pg_url = _get_database_url(db_path)
+
+    if pg_url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(pg_url, row_factory=dict_row) as conn:
+            row = conn.execute(
+                "SELECT id, name, email, password_hash FROM users WHERE email = %s",
+                (clean_email,),
+            ).fetchone()
+    else:
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, name, email, password_hash FROM users WHERE email = ?",
+                (clean_email,),
+            ).fetchone()
 
     if not row or not verify_password(password, row["password_hash"]):
         return None
@@ -140,12 +189,24 @@ def authenticate_user(email: str, password: str, db_path: str = USERS_DB_PATH) -
 def get_user_by_id(user_id: str, db_path: str = USERS_DB_PATH) -> dict | None:
     """Lookup a registered user by ID."""
     init_users_db(db_path)
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT id, name, email FROM users WHERE id = ?",
-            (user_id,),
-        ).fetchone()
+    pg_url = _get_database_url(db_path)
+
+    if pg_url:
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(pg_url, row_factory=dict_row) as conn:
+            row = conn.execute(
+                "SELECT id, name, email FROM users WHERE id = %s",
+                (user_id,),
+            ).fetchone()
+    else:
+        with sqlite3.connect(db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, name, email FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
 
     if not row:
         return None

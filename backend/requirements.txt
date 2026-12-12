@@ -9,6 +9,7 @@ langchain-huggingface
 sentence-transformers
 chromadb
 pypdf
+psycopg[binary]
 
 # FastAPI Web Server
 fastapi

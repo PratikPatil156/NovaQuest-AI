@@ -1,7 +1,9 @@
-import React, { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 export default function Sidebar({ 
   stats, 
+  user,
+  onLogout,
   onUpload, 
   onDeleteDoc, 
   onResetDb, 
@@ -10,7 +12,23 @@ export default function Sidebar({
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const fileInputRef = useRef(null);
+  const resetTimerRef = useRef(null);
+
+  const docs = stats.documents || [];
+  const trimmedSearch = searchQuery.trim().toLowerCase();
+  const filteredDocs = trimmedSearch
+    ? docs.filter((doc) => doc.toLowerCase().includes(trimmedSearch))
+    : docs;
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -33,6 +51,7 @@ export default function Sidebar({
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
       onUpload(e.target.files);
+      e.target.value = '';
     }
   };
 
@@ -42,12 +61,18 @@ export default function Sidebar({
 
   const handleResetClick = () => {
     if (confirmReset) {
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+      }
       onResetDb();
       setConfirmReset(false);
     } else {
       setConfirmReset(true);
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+      }
       // Auto cancel reset confirm after 4 seconds
-      setTimeout(() => {
+      resetTimerRef.current = setTimeout(() => {
         setConfirmReset(false);
       }, 4000);
     }
@@ -64,64 +89,108 @@ export default function Sidebar({
           </svg>
         </div>
         <div className="logo-title-group">
-          <h1>NovaQuest AI</h1>
-          <div className="subtitle">Knowledge Deck</div>
+          <h1>
+            <span className="auth-brand-white">NovaQuest</span>{' '}
+            <span className="auth-brand-accent">AI</span>
+          </h1>
         </div>
       </div>
 
       {/* Main Control Panel Body */}
       <div className="sidebar-scrollable-content">
         {/* Connection status */}
-        <div className="connection-badge">
-          <span className={`status-dot ${stats.connected ? 'connected' : 'disconnected'}`}></span>
-          <span>{stats.connected ? 'Engine Active' : 'Offline'}</span>
+        <div className={`connection-badge ${stats.connected ? 'is-online' : 'is-offline'}`}>
+          <div className="connection-left">
+            <span className={`status-dot ${stats.connected ? 'connected' : 'disconnected'}`}></span>
+            <span>{stats.connected ? 'Engine Active' : 'Offline'}</span>
+          </div>
+          <span className="connection-tag">{stats.connected ? 'ONLINE' : 'DOWN'}</span>
         </div>
+
+        {stats.connected && !stats.has_api_key && (
+          <div className="connection-badge api-warning">
+            <span>⚠️ GROQ_API_KEY missing in .env</span>
+          </div>
+        )}
 
         <div className="metrics-grid">
           <div className="metric-card">
             <div className="metric-title">Managed Files</div>
-            <div className="metric-value">{stats.documents ? stats.documents.length : 0}</div>
+            <div className="metric-value highlighted">{stats.documents ? stats.documents.length : 0}</div>
           </div>
         </div>
 
-        {/* File Ingestion Drag-and-Drop Area */}
-        <div 
-          className={`uploader-container ${isDragOver ? 'dragover' : ''}`}
+        {/* File Ingestion Button (Click or Drag & Drop) */}
+        <input 
+          type="file" 
+          ref={fileInputRef} 
+          onChange={handleFileChange} 
+          multiple 
+          accept=".pdf,.txt,.md" 
+          style={{ display: 'none' }} 
+        />
+        <button
+          type="button"
+          className={`upload-files-btn ${isDragOver ? 'dragover' : ''} ${isUploading ? 'uploading' : ''}`}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           onClick={triggerFileInput}
+          disabled={isUploading}
+          title="Upload PDF, TXT, or MD files (click or drag & drop)"
         >
-          <input 
-            type="file" 
-            ref={fileInputRef} 
-            onChange={handleFileChange} 
-            multiple 
-            accept=".pdf,.txt,.md" 
-            style={{ display: 'none' }} 
-          />
-          <span className="uploader-icon">
-            {isUploading ? '🛰️' : '📥'}
-          </span>
-          <p className="uploader-text">
-            {isUploading ? 'Ingesting data nodes...' : 'Upload Knowledge Files'}
-          </p>
-          <p className="uploader-subtext">
-            Drag & drop PDF, TXT, or MD here or click to browse
-          </p>
-        </div>
+          {isUploading ? 'Ingesting files...' : '+ Upload files'}
+        </button>
 
         {/* Managed Documents Inventory */}
         <div className="doc-manager-section">
           <div className="section-header">
-            <span className="section-title">Ingested Repositories</span>
+            <span className="section-title">Indexed Documents</span>
           </div>
 
+          {docs.length > 0 && (
+            <div className="doc-search-wrapper">
+              <svg className="doc-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input
+                type="text"
+                className="doc-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search documents..."
+                aria-label="Search indexed documents"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="doc-search-clear"
+                  onClick={() => setSearchQuery('')}
+                  title="Clear search"
+                  aria-label="Clear document search"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="doc-list">
-            {stats.documents && stats.documents.length > 0 ? (
-              stats.documents.map((doc, idx) => (
-                <div key={idx} className="doc-item" title={doc}>
-                  <span className="doc-name">📄 {doc}</span>
+            {docs.length === 0 ? (
+              <div className="doc-empty-state">
+                No documents indexed yet.
+              </div>
+            ) : filteredDocs.length > 0 ? (
+              filteredDocs.map((doc, idx) => (
+                <div key={`${doc}-${idx}`} className="doc-item" title={doc}>
+                  <div className="doc-info">
+                    <svg className="doc-file-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                      <polyline points="14 2 14 8 20 8"></polyline>
+                    </svg>
+                    <span className="doc-name">{doc}</span>
+                  </div>
                   <button 
                     className="doc-delete-btn" 
                     onClick={(e) => {
@@ -137,15 +206,15 @@ export default function Sidebar({
                 </div>
               ))
             ) : (
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', textAlign: 'center', marginTop: '10px' }}>
-                No active document vectors.
-              </p>
+              <div className="doc-empty-state">
+                No matching documents.
+              </div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Danger Zone Controls */}
+      {/* Danger Zone & Account Controls */}
       <div className="sidebar-footer">
         <button 
           className="btn btn-danger-outline" 
@@ -162,6 +231,35 @@ export default function Sidebar({
               : 'Wipe Database'
           }
         </button>
+
+        {user && onLogout && (
+          <div className="sidebar-user-row">
+            <div className="sidebar-user-meta" title={user.email || 'Guest Session'}>
+              <div className="sidebar-user-avatar">
+                {(user.name || 'G').charAt(0).toUpperCase()}
+              </div>
+              <div className="sidebar-user-text">
+                <span className="sidebar-user-name">{user.name}</span>
+                <span className="sidebar-user-sub">
+                  {user.is_guest ? 'Guest session' : user.email}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="sidebar-logout-btn"
+              onClick={onLogout}
+              title="Sign out"
+              aria-label="Sign out"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );

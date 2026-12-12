@@ -1,17 +1,31 @@
+from contextlib import asynccontextmanager
 import os
 import shutil
 from typing import List
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import Depends, FastAPI, UploadFile, File, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
 
 # Import LangChain / RAG utilities
 from langchain_chroma import Chroma
-from langchain_core.documents import Document
-from langchain_community.document_loaders import PyPDFLoader, TextLoader
+from auth import (
+    authenticate_user,
+    create_access_token,
+    create_user,
+    get_current_user,
+    init_users_db,
+)
 from get_embedding_function import get_embedding_function
-from populate_database import split_documents, add_to_chroma
+from populate_database import (
+    ALLOWED_EXTENSIONS,
+    add_to_chroma,
+    delete_document_chunks,
+    load_single_document,
+    resolve_safe_data_path,
+    split_documents,
+)
+from query_data import execute_rag_query
 
 # Define absolute paths to ensure robustness across different starting directories
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,94 +37,207 @@ load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
 
 CHROMA_PATH = os.path.join(SCRIPT_DIR, "chroma")
 DATA_PATH = os.path.join(SCRIPT_DIR, "data")
+SAMPLES_PATH = os.path.join(SCRIPT_DIR, "samples")
+WORKSPACES_PATH = os.path.join(SCRIPT_DIR, "workspaces")
+
+# Ensure folders exist
+os.makedirs(DATA_PATH, exist_ok=True)
+os.makedirs(CHROMA_PATH, exist_ok=True)
+os.makedirs(WORKSPACES_PATH, exist_ok=True)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize auth storage and sync default guest workspace on server startup."""
+    init_users_db()
+    sync_data_folder_with_chroma(data_path=DATA_PATH, chroma_path=CHROMA_PATH)
+    yield
+
 
 # Initialize FastAPI app
-app = FastAPI(title="NovaQuest AI API", description="FastAPI Backend for NovaQuest AI - Zero-G Knowledge Engine (OpenAI Powered)")
+app = FastAPI(
+    title="NovaQuest AI API",
+    description="FastAPI Backend for NovaQuest AI - Multilingual RAG Knowledge Engine (Groq Powered)",
+    lifespan=lifespan,
+)
 
-# Add CORS middleware to support local frontend development
+# Add CORS middleware to support local frontend development and preview servers
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Allows all origins for local development
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
     allow_credentials=True,
-    allow_methods=["*"],  # Allows all methods (GET, POST, DELETE, etc.)
-    allow_headers=["*"],  # Allows all headers
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
 
 # Pydantic models for request/response bodies
 class QueryRequest(BaseModel):
     query: str
 
+
 class QueryResponse(BaseModel):
     answer: str
     sources: List[dict]
 
-# Ensure folders exist
-os.makedirs(DATA_PATH, exist_ok=True)
-os.makedirs(CHROMA_PATH, exist_ok=True)
+
+class RegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
 
 
-import urllib.parse
+class LoginRequest(BaseModel):
+    email: str
+    password: str
 
-def sync_data_folder_with_chroma():
-    """Ensure all physical files in `data/` directory are indexed into ChromaDB."""
+
+def get_user_workspace(user: dict) -> tuple[str, str]:
+    """Return isolated (data_path, chroma_path) for the authenticated user or guest."""
+    if user.get("is_guest"):
+        os.makedirs(DATA_PATH, exist_ok=True)
+        os.makedirs(CHROMA_PATH, exist_ok=True)
+        return DATA_PATH, CHROMA_PATH
+
+    user_root = os.path.join(WORKSPACES_PATH, user["id"])
+    user_data_path = os.path.join(user_root, "data")
+    user_chroma_path = os.path.join(user_root, "chroma")
+    os.makedirs(user_data_path, exist_ok=True)
+    os.makedirs(user_chroma_path, exist_ok=True)
+    return user_data_path, user_chroma_path
+
+
+@app.post("/api/auth/register")
+async def register(payload: RegisterRequest):
+    """Register a new user account and return a JWT access token."""
     try:
-        if not os.path.exists(DATA_PATH):
-            os.makedirs(DATA_PATH, exist_ok=True)
-            return
+        user = create_user(payload.name, payload.email, payload.password)
+    except ValueError as err:
+        msg = str(err)
+        code = status.HTTP_409_CONFLICT if "already exists" in msg.lower() else status.HTTP_400_BAD_REQUEST
+        raise HTTPException(status_code=code, detail=msg)
 
-        # Get active document filenames in Chroma DB
-        _, indexed_docs = get_db_stats_helper()
-        indexed_docs_lower = set([d.lower() for d in indexed_docs])
+    token = create_access_token(user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": user,
+    }
 
-        # Scan physical files in data/
-        files_on_disk = [f for f in os.listdir(DATA_PATH) if os.path.isfile(os.path.join(DATA_PATH, f))]
-        
-        unindexed_files = [f for f in files_on_disk if f.lower() not in indexed_docs_lower and (f.lower().endswith('.pdf') or f.lower().endswith('.txt') or f.lower().endswith('.md'))]
 
-        if unindexed_files:
-            print(f"🔄 Syncing {len(unindexed_files)} unindexed file(s) from 'data/' folder into ChromaDB...")
-            loaded_docs = []
-            for filename in unindexed_files:
-                file_path = os.path.join(DATA_PATH, filename)
-                if file_path.lower().endswith(".pdf"):
-                    loader = PyPDFLoader(file_path)
-                else:
-                    loader = TextLoader(file_path, encoding="utf-8")
-                loaded_docs.extend(loader.load())
-            
-            if loaded_docs:
-                chunks = split_documents(loaded_docs)
-                add_to_chroma(chunks)
-                print("✅ Auto-sync complete!")
+@app.post("/api/auth/login")
+async def login(payload: LoginRequest):
+    """Authenticate an existing user and return a JWT access token."""
+    user = authenticate_user(payload.email, payload.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password.",
+        )
+
+    token = create_access_token(user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": user,
+    }
+
+
+@app.post("/api/auth/guest")
+async def guest_login():
+    """Issue a temporary guest access token."""
+    guest_user = {
+        "id": "guest",
+        "name": "Guest",
+        "email": "",
+        "is_guest": True,
+    }
+    token = create_access_token(guest_user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": guest_user,
+    }
+
+
+@app.get("/api/auth/me")
+async def get_me(current_user: dict = Depends(get_current_user)):
+    """Return the currently authenticated user profile."""
+    return {"user": current_user}
+
+
+def sync_data_folder_with_chroma(
+    indexed_docs: List[str] | None = None,
+    data_path: str = DATA_PATH,
+    chroma_path: str = CHROMA_PATH,
+) -> bool:
+    """Ensure all physical files in `data_path` are indexed into `chroma_path`. Returns True if synced."""
+    try:
+        if not os.path.exists(data_path):
+            os.makedirs(data_path, exist_ok=True)
+            return False
+
+        if indexed_docs is None:
+            _, indexed_docs = get_db_stats_helper(chroma_path=chroma_path)
+        indexed_docs_lower = {d.lower() for d in indexed_docs}
+
+        files_on_disk = [
+            f for f in os.listdir(data_path)
+            if os.path.isfile(os.path.join(data_path, f))
+        ]
+        unindexed_files = [
+            f for f in files_on_disk
+            if f.lower() not in indexed_docs_lower
+            and os.path.splitext(f)[1].lower() in ALLOWED_EXTENSIONS
+        ]
+
+        if not unindexed_files:
+            return False
+
+        print(f"Syncing {len(unindexed_files)} unindexed file(s) from '{data_path}' into ChromaDB...")
+        loaded_docs = []
+        for filename in unindexed_files:
+            file_path = os.path.join(data_path, filename)
+            docs = load_single_document(file_path)
+            if docs:
+                loaded_docs.extend(docs)
+
+        if loaded_docs:
+            chunks = split_documents(loaded_docs)
+            if chunks:
+                add_to_chroma(chunks, chroma_path=chroma_path)
+                print("Auto-sync complete!")
+                return True
+        return False
     except Exception as e:
         print(f"Data sync error: {e}")
+        return False
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Automatically sync files on server startup so no documents are lost after restarts."""
-    sync_data_folder_with_chroma()
-
-
-def get_db_stats_helper():
+def get_db_stats_helper(chroma_path: str = CHROMA_PATH):
     """Helper to retrieve statistics about the active Chroma index."""
     try:
-        if not os.path.exists(CHROMA_PATH) or not os.listdir(CHROMA_PATH):
+        if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
             return 0, []
-        
+
         embedding_function = get_embedding_function()
-        db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
+        db = Chroma(persist_directory=chroma_path, embedding_function=embedding_function)
         db_data = db.get(include=["metadatas"])
-        
+
         chunk_count = len(db_data["ids"])
-        
+
         # Extract unique document names from metadata
         sources = set()
         if db_data["metadatas"]:
             for meta in db_data["metadatas"]:
                 if meta and "source" in meta:
                     sources.add(meta["source"].replace('\\', '/').split('/')[-1])
-                    
+
         return chunk_count, sorted(list(sources))
     except Exception as e:
         print(f"Error getting DB stats: {e}")
@@ -118,25 +245,29 @@ def get_db_stats_helper():
 
 
 @app.get("/api/stats")
-async def get_stats():
-    """Retrieve active database statistics."""
-    sync_data_folder_with_chroma()
+async def get_stats(current_user: dict = Depends(get_current_user)):
+    """Retrieve active database statistics for the current user's workspace."""
+    user_data_path, user_chroma_path = get_user_workspace(current_user)
     groq_key = os.getenv("GROQ_API_KEY")
     has_api_key = bool(groq_key and groq_key != "your_groq_api_key_here")
-    chunk_count, doc_list = get_db_stats_helper()
+    chunk_count, doc_list = get_db_stats_helper(chroma_path=user_chroma_path)
+    if sync_data_folder_with_chroma(indexed_docs=doc_list, data_path=user_data_path, chroma_path=user_chroma_path):
+        chunk_count, doc_list = get_db_stats_helper(chroma_path=user_chroma_path)
     return {
         "connected": True,
         "has_api_key": has_api_key,
         "chunk_count": chunk_count,
-        "documents": doc_list
+        "documents": doc_list,
     }
 
 
 @app.post("/api/upload")
-async def upload_files(files: List[UploadFile] = File(...)):
-    """Upload documents and instantly parse, chunk, and index them into ChromaDB using clean UPSERT."""
-    from populate_database import delete_document_chunks, load_single_document
-
+async def upload_files(
+    files: List[UploadFile] = File(...),
+    current_user: dict = Depends(get_current_user),
+):
+    """Upload documents and instantly parse, chunk, and index them into the user's ChromaDB."""
+    user_data_path, user_chroma_path = get_user_workspace(current_user)
     results_details = []
     success_count = 0
     failed_count = 0
@@ -144,26 +275,35 @@ async def upload_files(files: List[UploadFile] = File(...)):
 
     try:
         for file in files:
-            filename = file.filename
+            raw_filename = file.filename or ""
+            try:
+                filename, file_path = resolve_safe_data_path(raw_filename, user_data_path)
+            except ValueError as path_err:
+                results_details.append({
+                    "filename": raw_filename or "unknown",
+                    "status": "failed",
+                    "error": str(path_err),
+                })
+                failed_count += 1
+                await file.close()
+                continue
+
             ext = os.path.splitext(filename)[1].lower()
-            
-            # 1. Validation check
-            if ext not in [".pdf", ".txt", ".md"]:
+            if ext not in ALLOWED_EXTENSIONS:
                 results_details.append({
                     "filename": filename,
                     "status": "failed",
-                    "error": "Unsupported file format. Only PDF, TXT, and MD are allowed."
+                    "error": "Unsupported file format. Only PDF, TXT, and MD are allowed.",
                 })
                 failed_count += 1
+                await file.close()
                 continue
-            
-            file_path = os.path.join(DATA_PATH, filename)
-            
-            # 2. Upsert check: if it exists, delete its old vector chunks
-            deleted_chunks = delete_document_chunks(filename)
+
+            # Upsert check: if it exists, delete its old vector chunks
+            deleted_chunks = delete_document_chunks(filename, chroma_path=user_chroma_path)
             status_type = "updated (upserted)" if deleted_chunks > 0 else "inserted"
 
-            # 3. Save the physical file locally (overwrite if exists)
+            # Save the physical file locally (overwrite if exists)
             try:
                 with open(file_path, "wb") as f:
                     shutil.copyfileobj(file.file, f)
@@ -173,37 +313,38 @@ async def upload_files(files: List[UploadFile] = File(...)):
                 results_details.append({
                     "filename": filename,
                     "status": "failed",
-                    "error": f"Failed to save file: {str(save_err)}"
+                    "error": "Failed to save uploaded file.",
                 })
                 failed_count += 1
+            finally:
+                await file.close()
 
-        # 4. Ingest/Process the files
+        # Ingest/Process the files
         for filename, file_path, status_type in files_to_ingest:
             try:
-                # Use robust loader from populate_database.py
                 loaded = load_single_document(file_path)
                 if loaded:
                     chunks = split_documents(loaded)
                     if chunks:
-                        add_to_chroma(chunks)
+                        add_to_chroma(chunks, chroma_path=user_chroma_path)
                         results_details.append({
                             "filename": filename,
                             "status": status_type,
-                            "chunks": len(chunks)
+                            "chunks": len(chunks),
                         })
                         success_count += 1
                     else:
                         results_details.append({
                             "filename": filename,
                             "status": "failed",
-                            "error": "Document could not be split into any valid text chunks."
+                            "error": "Document could not be split into any valid text chunks.",
                         })
                         failed_count += 1
                 else:
                     results_details.append({
                         "filename": filename,
                         "status": "failed",
-                        "error": "Failed to read document contents. Possible corruption or invalid file format."
+                        "error": "Failed to read document contents. Possible corruption or invalid file format.",
                     })
                     failed_count += 1
             except Exception as process_err:
@@ -211,190 +352,140 @@ async def upload_files(files: List[UploadFile] = File(...)):
                 results_details.append({
                     "filename": filename,
                     "status": "failed",
-                    "error": f"Processing error: {str(process_err)}"
+                    "error": "Processing error while indexing document.",
                 })
                 failed_count += 1
 
-        chunk_count, updated_docs = get_db_stats_helper()
+        chunk_count, updated_docs = get_db_stats_helper(chroma_path=user_chroma_path)
         return {
             "status": "completed",
             "summary": {
                 "success_count": success_count,
-                "failed_count": failed_count
+                "failed_count": failed_count,
             },
             "details": results_details,
             "chunk_count": chunk_count,
-            "documents": updated_docs
+            "documents": updated_docs,
         }
     except Exception as e:
         print(f"Bulk ingestion error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise HTTPException(status_code=500, detail="Internal error during file ingestion.")
 
 
 @app.post("/api/query", response_model=QueryResponse)
-async def query_endpoint(payload: QueryRequest):
-    """Execute similarity search against Chroma and synthesize answers via OpenAI GPT-4o-mini."""
-    query_text = payload.query
+async def query_endpoint(
+    payload: QueryRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Execute hybrid search against the user's ChromaDB and synthesize answers via Groq LLM."""
+    query_text = payload.query.strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="Query text cannot be empty.")
 
-    # 1. Verification checks
-    groq_key = os.getenv("GROQ_API_KEY")
-    has_api_key = bool(groq_key and groq_key != "your_groq_api_key_here")
-    if not has_api_key:
-        return QueryResponse(
-            answer="❌ **API Key Error:** GROQ_API_KEY environment variable is not set or is still a placeholder. Please add your key to the `.env` file to enable the AI engine.",
-            sources=[]
-        )
-
-    if not os.path.exists(CHROMA_PATH) or not os.listdir(CHROMA_PATH):
-        return QueryResponse(
-            answer="⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
-            sources=[]
-        )
-
+    _, user_chroma_path = get_user_workspace(current_user)
     try:
-        # 2. Search Chroma vector store
-        embedding_function = get_embedding_function()
-        db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
-        results = db.similarity_search_with_score(query_text, k=10)
-        
-        # Filter out chunks with low similarity (distance > 1.75)
-        MAX_DISTANCE = 1.75
-        relevant_results = [(doc, score) for doc, score in results if score <= MAX_DISTANCE]
-
-        if len(relevant_results) == 0:
-            return QueryResponse(
-                answer="🔍 **No Results:** I couldn't find any relevant document snippets matching your query.",
-                sources=[]
-            )
-
-        # 3. Build synthesis context
-        context_text = "\n\n---\n\n".join([doc.page_content for doc, _score in relevant_results])
-        
-        # 4. Formulate LLM query
-        from langchain_groq import ChatGroq
-        from langchain_core.prompts import ChatPromptTemplate
-        
-        prompt_template = ChatPromptTemplate.from_template(
-            "You are an expert AI assistant. Answer the user's question accurately based ONLY on the following context.\n\n"
-            "CRITICAL LANGUAGE RULE:\n"
-            "- Detect the exact language of the user's question.\n"
-            "- If the user's question is in ENGLISH, you MUST respond ENTIRELY IN ENGLISH. Do NOT use Hindi or Hinglish words.\n"
-            "- If the user's question is in HINDI or HINGLISH, respond in Hindi / Hinglish.\n\n"
-            "If the context does not contain enough information to answer the question, clearly state: \"I could not find the answer in the provided documents.\"\n"
-            "DO NOT make up or assume any information not explicitly stated in the context.\n\n"
-            "Context:\n{context}\n\n---\n\nQuestion: {question}"
-        )
-        prompt = prompt_template.format(context=context_text, question=query_text)
-
-        # 5. Call Groq API
-        model = ChatGroq(
-            model="openai/gpt-oss-20b", 
-            groq_api_key=groq_key,
-            temperature=0.2
-        )
-        response_metadata = model.invoke(prompt)
-        response_text = response_metadata.content
-
-        return QueryResponse(answer=response_text, sources=[])
-
+        result = execute_rag_query(query_text, k=10, chroma_path=user_chroma_path)
+        return QueryResponse(answer=result["answer"], sources=[])
     except Exception as e:
         print(f"Query execution error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to execute retrieval query.")
 
 
 @app.delete("/api/documents/{filename}")
-async def delete_document(filename: str):
-    """Delete a single document and all its corresponding vector chunks from the DB."""
+async def delete_document(
+    filename: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Delete a single document and all its corresponding vector chunks from the user's DB."""
+    user_data_path, user_chroma_path = get_user_workspace(current_user)
     try:
-        embedding_function = get_embedding_function()
-        db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
-        
-        # Get all records
-        db_data = db.get(include=["metadatas"])
-        ids_to_delete = []
-        
-        if db_data["metadatas"]:
-            for idx, meta in enumerate(db_data["metadatas"]):
-                if meta and "source" in meta:
-                    source_file = meta["source"].replace('\\', '/').split('/')[-1]
-                    if source_file == filename:
-                        ids_to_delete.append(db_data["ids"][idx])
-        
-        # Perform deletion in vector store
-        if ids_to_delete:
-            db.delete(ids=ids_to_delete)
-            print(f"Deleted {len(ids_to_delete)} chunks from Chroma for {filename}")
-            
-        # Delete file from local storage
-        file_path = os.path.join(DATA_PATH, filename)
+        safe_filename, file_path = resolve_safe_data_path(filename, user_data_path)
+    except ValueError as path_err:
+        raise HTTPException(status_code=400, detail=str(path_err))
+
+    try:
+        deleted_chunks = delete_document_chunks(safe_filename, chroma_path=user_chroma_path)
+        deleted_file = False
         if os.path.exists(file_path):
             os.remove(file_path)
+            deleted_file = True
             print(f"Deleted physical file {file_path}")
-            
-        chunk_count, updated_docs = get_db_stats_helper()
+
+        if deleted_chunks == 0 and not deleted_file:
+            raise HTTPException(status_code=404, detail=f"Document '{safe_filename}' not found.")
+
+        chunk_count, updated_docs = get_db_stats_helper(chroma_path=user_chroma_path)
         return {
             "status": "success",
-            "message": f"Successfully deleted '{filename}' from system databases.",
+            "message": f"Successfully deleted '{safe_filename}' from system databases.",
             "chunk_count": chunk_count,
-            "documents": updated_docs
+            "documents": updated_docs,
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Deletion error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to delete document.")
 
 
 @app.post("/api/reset")
-async def reset_database():
-    """Completely wipe the Chroma database and all source files."""
+async def reset_database(current_user: dict = Depends(get_current_user)):
+    """Completely wipe the user's Chroma database and source files."""
+    user_data_path, user_chroma_path = get_user_workspace(current_user)
     try:
-        if os.path.exists(CHROMA_PATH):
-            shutil.rmtree(CHROMA_PATH)
-        if os.path.exists(DATA_PATH):
-            shutil.rmtree(DATA_PATH)
-            
-        # Recreate empty folders
-        os.makedirs(DATA_PATH, exist_ok=True)
-        os.makedirs(CHROMA_PATH, exist_ok=True)
-        
+        if os.path.exists(user_chroma_path):
+            shutil.rmtree(user_chroma_path)
+        if os.path.exists(user_data_path):
+            shutil.rmtree(user_data_path)
+
+        os.makedirs(user_data_path, exist_ok=True)
+        os.makedirs(user_chroma_path, exist_ok=True)
+
         return {
             "status": "success",
             "message": "Vector DB and source repository wiped successfully.",
             "chunk_count": 0,
-            "documents": []
+            "documents": [],
         }
     except Exception as e:
         print(f"Reset error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to reset database.")
 
 
 @app.post("/api/load-sample")
-async def load_sample():
-    """Load the default Zero-G guidelines into the vector store as sample content."""
+async def load_sample(current_user: dict = Depends(get_current_user)):
+    """Load the default Zero-G guidelines into the user's vector store as sample content."""
+    user_data_path, user_chroma_path = get_user_workspace(current_user)
     sample_filename = "project_zerog_rules.md"
-    sample_source_path = os.path.join(DATA_PATH, sample_filename)
+    sample_template_path = os.path.join(SAMPLES_PATH, sample_filename)
+    sample_target_path = os.path.join(user_data_path, sample_filename)
 
-    if not os.path.exists(sample_source_path):
+    if not os.path.exists(sample_template_path) and not os.path.exists(sample_target_path):
         raise HTTPException(status_code=404, detail="Sample guide file not found on disk.")
 
     try:
-        _, doc_list = get_db_stats_helper()
-        if sample_filename not in doc_list:
-            loader = TextLoader(sample_source_path, encoding="utf-8")
-            loaded_docs = loader.load()
-            chunks = split_documents(loaded_docs)
-            add_to_chroma(chunks)
-            
-        chunk_count, updated_docs = get_db_stats_helper()
+        if os.path.exists(sample_template_path) and not os.path.exists(sample_target_path):
+            os.makedirs(user_data_path, exist_ok=True)
+            shutil.copy2(sample_template_path, sample_target_path)
+
+        _, doc_list = get_db_stats_helper(chroma_path=user_chroma_path)
+        if sample_filename.lower() not in {d.lower() for d in doc_list}:
+            loaded_docs = load_single_document(sample_target_path)
+            if loaded_docs:
+                chunks = split_documents(loaded_docs)
+                if chunks:
+                    add_to_chroma(chunks, chroma_path=user_chroma_path)
+
+        chunk_count, updated_docs = get_db_stats_helper(chroma_path=user_chroma_path)
         return {
             "status": "success",
             "message": "Loaded zero-gravity guidelines sample file.",
             "chunk_count": chunk_count,
-            "documents": updated_docs
+            "documents": updated_docs,
         }
     except Exception as e:
         print(f"Sample loading error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Failed to load sample guide.")
 
 
 if __name__ == "__main__":

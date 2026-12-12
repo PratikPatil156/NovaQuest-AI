@@ -11,6 +11,9 @@ chroma/
 backend/chroma/
 data/
 backend/data/
+backend/workspaces/
+backend/users.db
+backend/.jwt_secret
 *.sqlite3
 
 # Python Cache

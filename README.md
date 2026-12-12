@@ -10,8 +10,9 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 
 *   **Multilingual Semantic Search:** Uses `paraphrase-multilingual-MiniLM-L12-v2` local embeddings to support queries in **English, Hindi, and Hinglish** (e.g., *"mene internship kiya hai kya?"*) matched against English documents.
 *   **Cost-Free High-Speed Inference:** Powered by **Groq API** (`openai/gpt-oss-20b`) for ultra-fast, high-accuracy response generation and **HuggingFace** for free, local vector embedding generation (runs entirely on CPU).
-*   **Rich UI & Markdown Support:** React frontend with inline Markdown parsing for bold text, bullet lists, code blocks, and structured responses.
-*   **High Precision Chunking:** Optimized text splitting (`chunk_size=400`, `chunk_overlap=40`) to prevent context bleed between dense sections (ideal for parsing resumes and technical logs).
+*   **Authentication & Private Workspaces:** Sign Up / Sign In (bcrypt + JWT with SQLite user storage) plus a **Try as Guest** mode; each registered user gets an isolated document folder and ChromaDB vector index.
+*   **Rich UI & Markdown Support:** React frontend with inline Markdown parsing (including GFM tables) for bold text, bullet lists, code blocks, and structured responses.
+*   **High Precision Chunking:** Optimized text splitting (`chunk_size=1000`, `chunk_overlap=150`) to preserve section context across resumes and technical notes.
 *   **Strict Grounding (Anti-Hallucination):** Prompts are constrained to answer questions *only* if the facts exist in the retrieved context. If the data isn't found, the system cleanly states it rather than hallucinating answers.
 *   **Persistent Chat History:** Integrated client-side storage (`localStorage`) so your conversations survive browser refreshes or server restarts with automatic scroll positioning.
 *   **Unit Testing Suite:** Includes automated test suite (`test_rag.py`) for verifying chunk ID calculation and metadata fallback safety using `pytest`.
@@ -24,11 +25,13 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 NovaQuest-AI/
 ├── backend/                  # FastAPI Server & Python RAG Pipeline
 │   ├── api.py                # FastAPI Web Server & API Endpoints
+│   ├── auth.py               # SQLite User Store, Bcrypt Hashing & JWT Auth
 │   ├── get_embedding_function.py # Local HuggingFace Embedding Function
 │   ├── populate_database.py   # Document Chunking & ChromaDB Vector Indexing
 │   ├── query_data.py          # CLI Terminal Interface for RAG Queries
-│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunk ID Calculations
+│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunking, Safety & Citations
 │   ├── requirements.txt      # Python Dependencies
+│   ├── samples/              # Built-in Sample Knowledge Base Templates
 │   ├── chroma/               # Persistent Local Vector Database
 │   └── data/                 # Source Document Storage Directory
 ├── frontend/                 # React.js + Vite Web Application Dashboard

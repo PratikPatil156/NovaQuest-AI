@@ -11,6 +11,32 @@ from get_embedding_function import get_embedding_function
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 CHROMA_PATH = os.path.join(SCRIPT_DIR, "chroma")
 DATA_PATH = os.path.join(SCRIPT_DIR, "data")
+ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md"}
+
+
+def sanitize_filename(filename: str) -> str:
+    """Return a safe single-segment filename or raise ValueError on invalid/traversal input."""
+    if not filename or "\x00" in filename:
+        raise ValueError("Invalid filename.")
+
+    normalized = filename.replace("\\", "/").strip()
+    if "/" in normalized or normalized in {".", ".."} or ".." in normalized.split("/"):
+        raise ValueError(f"Unsafe filename rejected: '{filename}'")
+
+    safe_name = os.path.basename(normalized)
+    if not safe_name or safe_name in {".", ".."}:
+        raise ValueError("Invalid filename.")
+    return safe_name
+
+
+def resolve_safe_data_path(filename: str, base_dir: str = DATA_PATH) -> tuple[str, str]:
+    """Sanitize filename and verify resolved path remains strictly inside base_dir."""
+    safe_name = sanitize_filename(filename)
+    base_abs = os.path.abspath(base_dir)
+    target_abs = os.path.abspath(os.path.join(base_abs, safe_name))
+    if os.path.commonpath([base_abs, target_abs]) != base_abs:
+        raise ValueError(f"Path traversal detected for filename: '{filename}'")
+    return safe_name, target_abs
 
 def main():
     # Check if database should be cleared (using --reset flag)
@@ -69,11 +95,13 @@ def load_single_document(file_path: str) -> list[Document]:
     return []
 
 
-def delete_document_chunks(filename: str):
+def delete_document_chunks(filename: str, chroma_path: str = CHROMA_PATH):
     """Deletes all chunks associated with a specific filename from ChromaDB."""
     try:
+        if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
+            return 0
         db = Chroma(
-            persist_directory=CHROMA_PATH, 
+            persist_directory=chroma_path,
             embedding_function=get_embedding_function()
         )
         # Fetch all metadata from DB
@@ -125,10 +153,11 @@ def split_documents(documents: list[Document]):
     return chunks
 
 
-def add_to_chroma(chunks: list[Document]):
+def add_to_chroma(chunks: list[Document], chroma_path: str = CHROMA_PATH):
     # Load the existing database
+    os.makedirs(chroma_path, exist_ok=True)
     db = Chroma(
-        persist_directory=CHROMA_PATH, 
+        persist_directory=chroma_path, 
         embedding_function=get_embedding_function()
     )
 

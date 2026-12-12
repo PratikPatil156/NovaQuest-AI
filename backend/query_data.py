@@ -1,8 +1,12 @@
 import argparse
+from collections import Counter
+import math
 import os
+import re
 import sys
 from dotenv import load_dotenv
 from langchain_chroma import Chroma
+from langchain_core.documents import Document
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 from get_embedding_function import get_embedding_function
@@ -29,6 +33,12 @@ CRITICAL LANGUAGE RULE:
 - If the user's question is in ENGLISH, you MUST respond ENTIRELY IN ENGLISH. Do NOT use Hindi or Hinglish words.
 - If the user's question is in HINDI or HINGLISH, respond in Hindi / Hinglish.
 
+FORMATTING RULES:
+- Structure your response cleanly using Markdown so it is easy to scan.
+- Start with a concise direct answer or summary.
+- Use short headings (`###`), bullet points (`-`), bold key terms (`**term**`), and fenced code blocks (```) for code or SQL when helpful.
+- Keep paragraphs short and well-spaced; avoid walls of unformatted text.
+
 If the context does not contain enough information to answer the question, clearly state: "I could not find the answer in the provided documents."
 DO NOT make up or assume any information not explicitly stated in the context.
 
@@ -52,49 +62,231 @@ def main():
     print(response)
 
 
-def query_rag(query_text: str):
-    # Verify API key is present
+MAX_DISTANCE = 1.75
+GROQ_MODEL_NAME = "openai/gpt-oss-20b"
+
+_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for",
+    "from", "had", "has", "have", "he", "her", "his", "how", "i", "in", "is",
+    "it", "its", "me", "my", "of", "on", "or", "our", "she", "that", "the",
+    "their", "them", "they", "this", "to", "was", "were", "what", "when",
+    "where", "which", "who", "why", "will", "with", "you", "your",
+    # Common Hindi / Hinglish stopwords
+    "hai", "hain", "ho", "tha", "thi", "the", "ka", "ki", "ke", "ko", "kya",
+    "kyu", "kyun", "kaise", "kab", "kaha", "kahan", "kaun", "main", "mene",
+    "maine", "mujhe", "mera", "meri", "mere", "se", "pe", "par", "aur", "ya",
+    "bhi", "kar", "karo", "kiya", "kiye", "hoga", "hogi", "honge", "nhi", "nahi",
+}
+
+
+def tokenize_for_bm25(text: str) -> list[str]:
+    """Extract lowercase alphanumeric tokens and drop common stopwords when possible."""
+    tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
+    filtered = [t for t in tokens if t not in _STOPWORDS]
+    return filtered if filtered else tokens
+
+
+def bm25_rank_documents(
+    query_text: str,
+    documents: list[str],
+    metadatas: list[dict],
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[tuple[int, float]]:
+    """Score and rank corpus chunks via BM25 over filename + chunk content."""
+    query_tokens = tokenize_for_bm25(query_text)
+    if not query_tokens or not documents:
+        return []
+
+    corpus_tokens: list[list[str]] = []
+    doc_freqs: Counter[str] = Counter()
+
+    for doc_text, meta in zip(documents, metadatas):
+        raw_source = (meta or {}).get("source") or ""
+        filename = str(raw_source).replace("\\", "/").split("/")[-1]
+        # Repeat filename twice so entity/title matches in filenames count meaningfully
+        combined_text = f"{filename} {filename} {doc_text or ''}"
+        tokens = tokenize_for_bm25(combined_text)
+        corpus_tokens.append(tokens)
+        for tok in set(tokens):
+            doc_freqs[tok] += 1
+
+    num_docs = len(corpus_tokens)
+    avg_dl = sum(len(t) for t in corpus_tokens) / max(num_docs, 1)
+
+    scored: list[tuple[int, float]] = []
+    unique_query_tokens = set(query_tokens)
+
+    for idx, tokens in enumerate(corpus_tokens):
+        if not tokens:
+            continue
+        tf = Counter(tokens)
+        dl = len(tokens)
+        score = 0.0
+        matched_terms = 0
+        for q_tok in unique_query_tokens:
+            freq = tf.get(q_tok, 0)
+            if freq == 0 and len(q_tok) >= 5:
+                # Match morphological variants like "internship" <-> "intern", "projects" <-> "project"
+                freq = sum(
+                    cnt for tok, cnt in tf.items()
+                    if len(tok) >= 5 and (q_tok.startswith(tok) or tok.startswith(q_tok))
+                )
+            if freq == 0:
+                continue
+            matched_terms += 1
+            df = doc_freqs.get(q_tok, 0)
+            if df == 0 and len(q_tok) >= 5:
+                df = max(
+                    (c for tok, c in doc_freqs.items() if len(tok) >= 5 and (q_tok.startswith(tok) or tok.startswith(q_tok))),
+                    default=1,
+                )
+            idf = math.log(1.0 + (num_docs - df + 0.5) / (df + 0.5))
+            denom = freq + k1 * (1.0 - b + b * (dl / max(avg_dl, 1.0)))
+            score += idf * ((freq * (k1 + 1.0)) / max(denom, 1e-9))
+
+        if score > 0.0:
+            # Reward chunks/docs that cover more distinct query terms together
+            coverage_boost = 1.0 + 0.25 * (matched_terms - 1)
+            scored.append((idx, score * coverage_boost))
+
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored
+
+
+def hybrid_retrieve(
+    db: Chroma,
+    query_text: str,
+    k: int = 10,
+    max_distance: float = MAX_DISTANCE,
+) -> list[tuple[Document, float]]:
+    """Combine Chroma dense vector search with BM25 lexical ranking via Reciprocal Rank Fusion."""
+    # 1. Dense vector retrieval
+    vector_candidates = db.similarity_search_with_score(query_text, k=max(k * 2, 20))
+    relevant_vector = [(doc, score) for doc, score in vector_candidates if score <= max_distance]
+
+    # 2. Sparse BM25 retrieval over indexed chunks (includes filename context)
+    db_data = db.get(include=["documents", "metadatas"])
+    all_docs = db_data.get("documents") or []
+    all_metas = db_data.get("metadatas") or [{} for _ in all_docs]
+    bm25_ranked = bm25_rank_documents(query_text, all_docs, all_metas)
+
+    if not relevant_vector and not bm25_ranked:
+        return []
+
+    rrf_k = 60.0
+    fused_scores: dict[str, float] = {}
+    best_docs: dict[str, tuple[Document, float]] = {}
+
+    # Track vector ranks deduplicated by normalized content
+    v_rank = 0
+    for doc, dist in relevant_vector:
+        content_key = (doc.page_content or "").strip()
+        if not content_key or content_key in best_docs:
+            continue
+        v_rank += 1
+        best_docs[content_key] = (doc, float(dist))
+        fused_scores[content_key] = fused_scores.get(content_key, 0.0) + (1.0 / (rrf_k + v_rank))
+
+    # Track top BM25 ranks deduplicated by normalized content
+    l_rank = 0
+    for idx, bm25_score in bm25_ranked:
+        content_text = all_docs[idx] or ""
+        content_key = content_text.strip()
+        if not content_key:
+            continue
+        if content_key not in best_docs:
+            meta = all_metas[idx] if idx < len(all_metas) and all_metas[idx] else {}
+            best_docs[content_key] = (Document(page_content=content_text, metadata=meta), 1.0)
+        l_rank += 1
+        # Give lexical/BM25 strong weight so exact names/acronyms (e.g. "Pratik", "CGPA") surface reliably
+        fused_scores[content_key] = fused_scores.get(content_key, 0.0) + (1.5 / (rrf_k + l_rank))
+        if l_rank >= max(k * 2, 20):
+            break
+
+    ranked_keys = sorted(fused_scores.keys(), key=lambda key: fused_scores[key], reverse=True)
+    return [best_docs[key] for key in ranked_keys[:k]]
+
+
+def extract_sources(relevant_results) -> list[dict]:
+    """Build deduplicated source citation entries from retrieved (Document, score) pairs."""
+    sources = []
+    seen = set()
+    for doc, score in relevant_results:
+        meta = doc.metadata or {}
+        raw_source = meta.get("source") or "Unknown"
+        filename = str(raw_source).replace("\\", "/").split("/")[-1]
+        raw_page = meta.get("page")
+        page = int(raw_page) + 1 if isinstance(raw_page, (int, float)) else 1
+        snippet = doc.page_content.strip()
+        dedup_key = (filename, page, snippet)
+        if dedup_key in seen:
+            continue
+        seen.add(dedup_key)
+        sources.append({
+            "file": filename,
+            "page": page,
+            "snippet": snippet,
+            "score": round(float(score), 4),
+        })
+    return sources
+
+
+def execute_rag_query(
+    query_text: str,
+    k: int = 10,
+    max_distance: float = MAX_DISTANCE,
+    chroma_path: str = CHROMA_PATH,
+) -> dict:
+    """Execute hybrid retrieval against ChromaDB and synthesize a grounded answer via Groq."""
     groq_key = os.getenv("GROQ_API_KEY")
     if not groq_key or groq_key == "your_groq_api_key_here":
-        return "❌ Error: GROQ_API_KEY environment variable is not set. Please add it to your .env file."
+        return {
+            "answer": "❌ **API Key Error:** GROQ_API_KEY environment variable is not set or is still a placeholder. Please add your key to the `.env` file to enable the AI engine.",
+            "sources": [],
+        }
 
-    # Verify vector DB exists
-    if not os.path.exists(CHROMA_PATH) or not os.listdir(CHROMA_PATH):
-        return "⚠️ Error: Database is empty. Please run 'populate_database.py' first to ingest documents."
+    if not os.path.exists(chroma_path) or not os.listdir(chroma_path):
+        return {
+            "answer": "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
+            "sources": [],
+        }
 
-    # Load persistent vector database
     embedding_function = get_embedding_function()
-    db = Chroma(persist_directory=CHROMA_PATH, embedding_function=embedding_function)
+    db = Chroma(persist_directory=chroma_path, embedding_function=embedding_function)
+    relevant_results = hybrid_retrieve(db, query_text, k=k, max_distance=max_distance)
 
-    # Search the DB (retrieve top 5 matching chunks with distance scores)
-    results = db.similarity_search_with_score(query_text, k=5)
-    
-    # Filter out chunks with low similarity (distance > 1.75)
-    MAX_DISTANCE = 1.75
-    relevant_results = [(doc, score) for doc, score in results if score <= MAX_DISTANCE]
+    if not relevant_results:
+        return {
+            "answer": "🔍 **No Results:** I couldn't find any relevant document snippets matching your query.",
+            "sources": [],
+        }
 
-    if len(relevant_results) == 0:
-        return "🔍 I could not find any relevant information matching your query in the provided documents."
+    context_blocks = []
+    for doc, _score in relevant_results:
+        raw_source = (doc.metadata or {}).get("source") or "Unknown"
+        filename = str(raw_source).replace("\\", "/").split("/")[-1]
+        context_blocks.append(f"[Document: {filename}]\n{doc.page_content}")
+    context_text = "\n\n---\n\n".join(context_blocks)
 
-    # Build context from relevant chunks
-    context_text = "\n\n---\n\n".join([doc.page_content for doc, _score in relevant_results])
-    
-    # Format the prompt
     prompt_template = ChatPromptTemplate.from_template(PROMPT_TEMPLATE)
     prompt = prompt_template.format(context=context_text, question=query_text)
 
-    # Load Groq LLM
     model = ChatGroq(
-        model="openai/gpt-oss-20b", 
+        model=GROQ_MODEL_NAME,
         groq_api_key=groq_key,
-        temperature=0.2
+        temperature=0.2,
     )
-
-    # Get response from the model
     response_metadata = model.invoke(prompt)
-    response_text = response_metadata.content
+    return {
+        "answer": response_metadata.content,
+        "sources": extract_sources(relevant_results),
+    }
 
-    return response_text
+
+def query_rag(query_text: str) -> str:
+    """CLI wrapper returning only the synthesized answer text."""
+    return execute_rag_query(query_text, k=5)["answer"]
 
 
 if __name__ == "__main__":

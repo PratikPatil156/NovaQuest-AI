@@ -1,14 +1,14 @@
 import { useState, useRef, useEffect } from 'react';
 
-export default function Sidebar({ 
-  stats, 
+export default function Sidebar({
+  stats,
   user,
   onLogout,
-  onUpload, 
-  onDeleteDoc, 
-  onResetDb, 
-  isUploading, 
-  isResetting 
+  onUpload,
+  onDeleteDoc,
+  onResetDb,
+  isUploading,
+  isResetting,
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -22,12 +22,8 @@ export default function Sidebar({
     ? docs.filter((doc) => doc.toLowerCase().includes(trimmedSearch))
     : docs;
 
-  useEffect(() => {
-    return () => {
-      if (resetTimerRef.current) {
-        clearTimeout(resetTimerRef.current);
-      }
-    };
+  useEffect(() => () => {
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
   }, []);
 
   const handleDragOver = (e) => {
@@ -35,52 +31,37 @@ export default function Sidebar({
     setIsDragOver(true);
   };
 
-  const handleDragLeave = () => {
-    setIsDragOver(false);
-  };
+  const handleDragLeave = () => setIsDragOver(false);
 
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragOver(false);
-    
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+    if (e.dataTransfer.files?.length > 0) {
       onUpload(e.dataTransfer.files);
     }
   };
 
   const handleFileChange = (e) => {
-    if (e.target.files && e.target.files.length > 0) {
+    if (e.target.files?.length > 0) {
       onUpload(e.target.files);
       e.target.value = '';
     }
   };
 
-  const triggerFileInput = () => {
-    fileInputRef.current.click();
-  };
-
   const handleResetClick = () => {
     if (confirmReset) {
-      if (resetTimerRef.current) {
-        clearTimeout(resetTimerRef.current);
-      }
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
       onResetDb();
       setConfirmReset(false);
-    } else {
-      setConfirmReset(true);
-      if (resetTimerRef.current) {
-        clearTimeout(resetTimerRef.current);
-      }
-      // Auto cancel reset confirm after 4 seconds
-      resetTimerRef.current = setTimeout(() => {
-        setConfirmReset(false);
-      }, 4000);
+      return;
     }
+    setConfirmReset(true);
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = setTimeout(() => setConfirmReset(false), 4000);
   };
 
   return (
     <aside className="sidebar">
-      {/* Brand Header */}
       <div className="sidebar-header">
         <div className="logo-container">
           <svg viewBox="0 0 24 24">
@@ -96,12 +77,10 @@ export default function Sidebar({
         </div>
       </div>
 
-      {/* Main Control Panel Body */}
       <div className="sidebar-scrollable-content">
-        {/* Connection status */}
         <div className={`connection-badge ${stats.connected ? 'is-online' : 'is-offline'}`}>
           <div className="connection-left">
-            <span className={`status-dot ${stats.connected ? 'connected' : 'disconnected'}`}></span>
+            <span className={`status-dot ${stats.connected ? 'connected' : 'disconnected'}`} />
             <span>{stats.connected ? 'Engine Active' : 'Offline'}</span>
           </div>
           <span className="connection-tag">{stats.connected ? 'ONLINE' : 'DOWN'}</span>
@@ -116,18 +95,17 @@ export default function Sidebar({
         <div className="metrics-grid">
           <div className="metric-card">
             <div className="metric-title">Managed Files</div>
-            <div className="metric-value highlighted">{stats.documents ? stats.documents.length : 0}</div>
+            <div className="metric-value highlighted">{docs.length}</div>
           </div>
         </div>
 
-        {/* File Ingestion Button (Click or Drag & Drop) */}
-        <input 
-          type="file" 
-          ref={fileInputRef} 
-          onChange={handleFileChange} 
-          multiple 
-          accept=".pdf,.txt,.md" 
-          style={{ display: 'none' }} 
+        <input
+          type="file"
+          ref={fileInputRef}
+          onChange={handleFileChange}
+          multiple
+          accept=".pdf,.txt,.md"
+          style={{ display: 'none' }}
         />
         <button
           type="button"
@@ -135,14 +113,13 @@ export default function Sidebar({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          onClick={triggerFileInput}
+          onClick={() => fileInputRef.current?.click()}
           disabled={isUploading}
           title="Upload PDF, TXT, or MD files (click or drag & drop)"
         >
           {isUploading ? 'Ingesting files...' : '+ Upload files'}
         </button>
 
-        {/* Managed Documents Inventory */}
         <div className="doc-manager-section">
           <div className="section-header">
             <span className="section-title">Indexed Documents</span>
@@ -151,8 +128,8 @@ export default function Sidebar({
           {docs.length > 0 && (
             <div className="doc-search-wrapper">
               <svg className="doc-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="11" cy="11" r="8"></circle>
-                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
               </svg>
               <input
                 type="text"
@@ -178,21 +155,19 @@ export default function Sidebar({
 
           <div className="doc-list">
             {docs.length === 0 ? (
-              <div className="doc-empty-state">
-                No documents indexed yet.
-              </div>
+              <div className="doc-empty-state">No documents indexed yet.</div>
             ) : filteredDocs.length > 0 ? (
               filteredDocs.map((doc, idx) => (
                 <div key={`${doc}-${idx}`} className="doc-item" title={doc}>
                   <div className="doc-info">
                     <svg className="doc-file-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                      <polyline points="14 2 14 8 20 8"></polyline>
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <polyline points="14 2 14 8 20 8" />
                     </svg>
                     <span className="doc-name">{doc}</span>
                   </div>
-                  <button 
-                    className="doc-delete-btn" 
+                  <button
+                    className="doc-delete-btn"
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteDoc(doc);
@@ -206,43 +181,27 @@ export default function Sidebar({
                 </div>
               ))
             ) : (
-              <div className="doc-empty-state">
-                No matching documents.
-              </div>
+              <div className="doc-empty-state">No matching documents.</div>
             )}
           </div>
         </div>
       </div>
 
-      {/* Danger Zone & Account Controls */}
       <div className="sidebar-footer">
-        <button 
-          className="btn btn-danger-outline" 
-          onClick={handleResetClick}
-          disabled={isResetting}
-        >
+        <button className="btn btn-danger-outline" onClick={handleResetClick} disabled={isResetting}>
           <svg viewBox="0 0 24 24" width="16" height="16">
             <path fill="currentColor" d="M15 16h2v-2h-2v2zm0-4h2V8h-2v4zM9 16h2V8H9v8zm3-12c-4.97 0-9 4.03-9 9s4.03 9 9 9 9-4.03 9-9-4.03-9-9-9zm0 16c-3.86 0-7-3.14-7-7s3.14-7 7-7 7 3.14 7 7-3.14 7-7 7z" />
           </svg>
-          {isResetting 
-            ? 'Purging Engine...' 
-            : confirmReset 
-              ? 'Click to Confirm Wipe!' 
-              : 'Wipe Database'
-          }
+          {isResetting ? 'Purging Engine...' : confirmReset ? 'Click to Confirm Wipe!' : 'Wipe Database'}
         </button>
 
         {user && onLogout && (
           <div className="sidebar-user-row">
             <div className="sidebar-user-meta" title={user.email || 'Guest Session'}>
-              <div className="sidebar-user-avatar">
-                {(user.name || 'G').charAt(0).toUpperCase()}
-              </div>
+              <div className="sidebar-user-avatar">{(user.name || 'G').charAt(0).toUpperCase()}</div>
               <div className="sidebar-user-text">
                 <span className="sidebar-user-name">{user.name}</span>
-                <span className="sidebar-user-sub">
-                  {user.is_guest ? 'Guest session' : user.email}
-                </span>
+                <span className="sidebar-user-sub">{user.is_guest ? 'Guest session' : user.email}</span>
               </div>
             </div>
             <button
@@ -253,9 +212,9 @@ export default function Sidebar({
               aria-label="Sign out"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-                <polyline points="16 17 21 12 16 7"></polyline>
-                <line x1="21" y1="12" x2="9" y2="12"></line>
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
               </svg>
             </button>
           </div>

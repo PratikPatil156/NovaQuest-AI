@@ -1,34 +1,34 @@
 import os
 import pytest
 from langchain_core.documents import Document
-from auth import (
-    authenticate_user,
-    create_access_token,
-    create_user,
-    decode_access_token,
-    get_user_by_id,
-)
-from pgvector_store import _vector_literal, get_database_url, is_postgres_enabled
-from populate_database import (
+
+from app.core.config import configure_langsmith, get_database_url, is_postgres_enabled
+from app.rag.ingestion import (
     calculate_chunk_ids,
     resolve_safe_data_path,
     sanitize_filename,
 )
-from query_data import bm25_rank_documents, extract_sources, tokenize_for_bm25
+from app.rag.pgvector_store import _vector_literal
+from app.rag.retriever import bm25_rank_documents, extract_sources, tokenize_for_bm25
+from app.services.auth_service import (
+    authenticate_user,
+    create_access_token,
+    create_user,
+    decode_access_token,
+    get_user_by_email,
+    get_user_by_id,
+    update_user_password,
+)
+from app.services.otp_service import generate_and_store_otp, verify_otp
 
 
 def test_calculate_chunk_ids():
-    # GIVEN: A list of split document chunks
     chunk_1 = Document(page_content="Hello world chunk 1", metadata={"source": "data/test.pdf", "page": 0})
     chunk_2 = Document(page_content="Hello world chunk 2", metadata={"source": "data/test.pdf", "page": 0})
     chunk_3 = Document(page_content="Hello world chunk 3", metadata={"source": "data/test.pdf", "page": 1})
 
-    chunks = [chunk_1, chunk_2, chunk_3]
+    result = calculate_chunk_ids([chunk_1, chunk_2, chunk_3])
 
-    # WHEN: Calculating chunk IDs
-    result = calculate_chunk_ids(chunks)
-
-    # THEN: The IDs must be calculated correctly based on source:page:index format
     assert len(result) == 3
     assert result[0].metadata["id"] == "data/test.pdf:0:0"
     assert result[1].metadata["id"] == "data/test.pdf:0:1"
@@ -36,13 +36,8 @@ def test_calculate_chunk_ids():
 
 
 def test_calculate_chunk_ids_missing_metadata():
-    # GIVEN: Chunks with missing metadata keys (should fallback gracefully)
     chunk_1 = Document(page_content="No metadata chunk", metadata={})
-
-    # WHEN: Calculating chunk IDs
     result = calculate_chunk_ids([chunk_1])
-
-    # THEN: Fallback works and ID is generated
     assert len(result) == 1
     assert result[0].metadata["id"] == "None:0:0"
 
@@ -86,18 +81,8 @@ def test_extract_sources_deduplicates_and_formats_pages():
     sources = extract_sources(docs)
 
     assert len(sources) == 2
-    assert sources[0] == {
-        "file": "JAVA.pdf",
-        "page": 1,
-        "snippet": "First snippet",
-        "score": 0.42,
-    }
-    assert sources[1] == {
-        "file": "notes.md",
-        "page": 1,
-        "snippet": "Markdown note",
-        "score": 0.85,
-    }
+    assert sources[0] == {"file": "JAVA.pdf", "page": 1, "snippet": "First snippet", "score": 0.42}
+    assert sources[1] == {"file": "notes.md", "page": 1, "snippet": "Markdown note", "score": 0.85}
 
 
 def test_tokenize_for_bm25_filters_stopwords():
@@ -120,11 +105,8 @@ def test_bm25_rank_documents_matches_filename_and_acronyms():
         {"source": "Pratik_Patil_Resume.pdf"},
     ]
 
-    ranked_cgpa = bm25_rank_documents("Pratik college cgpa", docs, metas)
-    assert ranked_cgpa[0][0] == 1
-
-    ranked_intern = bm25_rank_documents("mene internship kiya hai kya?", docs, metas)
-    assert ranked_intern[0][0] == 2
+    assert bm25_rank_documents("Pratik college cgpa", docs, metas)[0][0] == 1
+    assert bm25_rank_documents("mene internship kiya hai kya?", docs, metas)[0][0] == 2
 
 
 def test_user_registration_login_and_jwt_roundtrip(tmp_path):
@@ -135,21 +117,14 @@ def test_user_registration_login_and_jwt_roundtrip(tmp_path):
     assert user["email"] == "pratik@example.com"
     assert user["is_guest"] is False
 
-    # Duplicate email must be rejected
     with pytest.raises(ValueError, match="already exists"):
         create_user("Another User", "pratik@example.com", "strongpass123", db_path=db_file)
 
-    # Authenticating with valid vs invalid passwords
     authed = authenticate_user("PRATIK@example.com", "strongpass123", db_path=db_file)
-    assert authed is not None
-    assert authed["id"] == user["id"]
+    assert authed is not None and authed["id"] == user["id"]
     assert authenticate_user("pratik@example.com", "wrongpass", db_path=db_file) is None
+    assert get_user_by_id(user["id"], db_path=db_file) == user
 
-    # Lookup by ID
-    fetched = get_user_by_id(user["id"], db_path=db_file)
-    assert fetched == user
-
-    # JWT roundtrip
     token = create_access_token(user)
     decoded = decode_access_token(token)
     assert decoded["sub"] == user["id"]
@@ -181,3 +156,59 @@ def test_pgvector_url_normalization_and_literal(monkeypatch):
     assert get_database_url().startswith("postgresql://")
     assert _vector_literal([0.1, -0.25, 1]) == "[0.10000000,-0.25000000,1.00000000]"
 
+
+def test_otp_generation_verification_and_password_reset(tmp_path):
+    db_file = str(tmp_path / "test_otp.db")
+
+    reg_otp = generate_and_store_otp("Pratik@Example.com", purpose="register", db_path=db_file)
+    assert len(reg_otp) == 6 and reg_otp.isdigit()
+
+    bad = "000000" if reg_otp != "000000" else "111111"
+    assert verify_otp("pratik@example.com", "register", bad, db_path=db_file) is False
+    assert verify_otp("pratik@example.com", "register", reg_otp, db_path=db_file) is True
+    assert verify_otp("pratik@example.com", "register", reg_otp, db_path=db_file) is False
+
+    user = create_user("Pratik Patil", "pratik@example.com", "oldpass123", db_path=db_file)
+    assert get_user_by_email("PRATIK@example.com", db_path=db_file)["id"] == user["id"]
+
+    reset_otp = generate_and_store_otp("pratik@example.com", purpose="reset", db_path=db_file)
+    assert verify_otp("pratik@example.com", "reset", reset_otp, db_path=db_file) is True
+    update_user_password("pratik@example.com", "newpass456", db_path=db_file)
+
+    assert authenticate_user("pratik@example.com", "oldpass123", db_path=db_file) is None
+    assert authenticate_user("pratik@example.com", "newpass456", db_path=db_file) is not None
+
+
+def test_otp_blocks_after_too_many_attempts_or_expiry(tmp_path):
+    db_file = str(tmp_path / "test_otp_limits.db")
+
+    expired_otp = generate_and_store_otp("user@example.com", purpose="register", db_path=db_file, ttl_minutes=-1)
+    assert verify_otp("user@example.com", "register", expired_otp, db_path=db_file) is False
+
+    code = generate_and_store_otp("user@example.com", purpose="register", db_path=db_file)
+    bad = "999999" if code != "999999" else "888888"
+    for _ in range(5):
+        assert verify_otp("user@example.com", "register", bad, db_path=db_file) is False
+
+    with pytest.raises(ValueError, match="Too many invalid OTP attempts"):
+        verify_otp("user@example.com", "register", code, db_path=db_file)
+
+
+def test_configure_langsmith_sets_tracing_when_key_present(monkeypatch):
+    for var in [
+        "LANGSMITH_API_KEY",
+        "LANGCHAIN_API_KEY",
+        "LANGSMITH_TRACING",
+        "LANGCHAIN_TRACING_V2",
+        "LANGSMITH_PROJECT",
+        "LANGCHAIN_PROJECT",
+    ]:
+        monkeypatch.delenv(var, raising=False)
+
+    assert configure_langsmith() is False
+
+    monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_test_key")
+    assert configure_langsmith() is True
+    assert os.environ["LANGSMITH_TRACING"] == "true"
+    assert os.environ["LANGCHAIN_TRACING_V2"] == "true"
+    assert os.environ["LANGSMITH_PROJECT"] == "NovaQuest-AI"

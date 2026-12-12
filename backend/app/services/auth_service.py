@@ -1,7 +1,5 @@
 from datetime import datetime, timedelta, timezone
-import os
 import re
-import secrets
 import sqlite3
 import uuid
 
@@ -10,72 +8,18 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-STORAGE_ROOT = (os.getenv("RENDER_DISK_PATH") or "").strip() or SCRIPT_DIR
-USERS_DB_PATH = os.path.join(STORAGE_ROOT, "users.db")
-JWT_SECRET_FILE = os.path.join(STORAGE_ROOT, ".jwt_secret")
-JWT_ALGORITHM = "HS256"
-TOKEN_EXPIRE_HOURS = 24 * 7
-GUEST_EXPIRE_HOURS = 24
+from app.core.config import (
+    GUEST_EXPIRE_HOURS,
+    JWT_ALGORITHM,
+    TOKEN_EXPIRE_HOURS,
+    USERS_DB_PATH,
+    get_database_url,
+    get_jwt_secret,
+)
+from app.core.database import init_users_db
 
-_EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _bearer_scheme = HTTPBearer(auto_error=False)
-
-
-def _get_database_url(db_path: str | None = None) -> str:
-    """Return PostgreSQL URL unless an explicit SQLite db_path override was passed (e.g. in tests)."""
-    if db_path is not None and db_path != USERS_DB_PATH:
-        return ""
-    url = (os.getenv("DATABASE_URL") or "").strip()
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://"):]
-    return url
-
-
-def get_jwt_secret() -> str:
-    """Return JWT signing secret from environment or persistent local secret file."""
-    env_secret = os.getenv("JWT_SECRET_KEY", "").strip()
-    if env_secret:
-        return env_secret
-
-    if os.path.exists(JWT_SECRET_FILE):
-        with open(JWT_SECRET_FILE, "r", encoding="utf-8") as f:
-            stored = f.read().strip()
-            if stored:
-                return stored
-
-    os.makedirs(os.path.dirname(JWT_SECRET_FILE), exist_ok=True)
-    generated = secrets.token_hex(32)
-    with open(JWT_SECRET_FILE, "w", encoding="utf-8") as f:
-        f.write(generated)
-    return generated
-
-
-def init_users_db(db_path: str = USERS_DB_PATH) -> None:
-    """Ensure the users table exists in Neon PostgreSQL or local SQLite."""
-    pg_url = _get_database_url(db_path)
-    ddl = """
-        CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            email TEXT NOT NULL UNIQUE,
-            password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-    """
-    if pg_url:
-        import psycopg
-
-        with psycopg.connect(pg_url) as conn:
-            with conn.cursor() as cur:
-                cur.execute(ddl)
-            conn.commit()
-        return
-
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
-        conn.execute(ddl)
-        conn.commit()
 
 
 def hash_password(password: str) -> str:
@@ -99,7 +43,7 @@ def validate_registration_fields(name: str, email: str, password: str) -> tuple[
 
     if len(clean_name) < 2:
         raise ValueError("Full name must be at least 2 characters.")
-    if not _EMAIL_REGEX.match(clean_email):
+    if not EMAIL_REGEX.match(clean_email):
         raise ValueError("Please enter a valid email address.")
     if not password or len(password) < 8:
         raise ValueError("Password must be at least 8 characters.")
@@ -115,7 +59,7 @@ def create_user(name: str, email: str, password: str, db_path: str = USERS_DB_PA
     user_id = uuid.uuid4().hex
     created_at = datetime.now(timezone.utc).isoformat()
     pw_hash = hash_password(password)
-    pg_url = _get_database_url(db_path)
+    pg_url = get_database_url(db_path)
 
     if pg_url:
         import psycopg
@@ -156,7 +100,7 @@ def authenticate_user(email: str, password: str, db_path: str = USERS_DB_PATH) -
         return None
 
     init_users_db(db_path)
-    pg_url = _get_database_url(db_path)
+    pg_url = get_database_url(db_path)
 
     if pg_url:
         import psycopg
@@ -186,27 +130,21 @@ def authenticate_user(email: str, password: str, db_path: str = USERS_DB_PATH) -
     }
 
 
-def get_user_by_id(user_id: str, db_path: str = USERS_DB_PATH) -> dict | None:
-    """Lookup a registered user by ID."""
+def _lookup_user(column: str, value: str, db_path: str) -> dict | None:
     init_users_db(db_path)
-    pg_url = _get_database_url(db_path)
+    pg_url = get_database_url(db_path)
+    query = f"SELECT id, name, email FROM users WHERE {column} = "
 
     if pg_url:
         import psycopg
         from psycopg.rows import dict_row
 
         with psycopg.connect(pg_url, row_factory=dict_row) as conn:
-            row = conn.execute(
-                "SELECT id, name, email FROM users WHERE id = %s",
-                (user_id,),
-            ).fetchone()
+            row = conn.execute(query + "%s", (value,)).fetchone()
     else:
         with sqlite3.connect(db_path) as conn:
             conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT id, name, email FROM users WHERE id = ?",
-                (user_id,),
-            ).fetchone()
+            row = conn.execute(query + "?", (value,)).fetchone()
 
     if not row:
         return None
@@ -217,6 +155,46 @@ def get_user_by_id(user_id: str, db_path: str = USERS_DB_PATH) -> dict | None:
         "email": row["email"],
         "is_guest": False,
     }
+
+
+def get_user_by_id(user_id: str, db_path: str = USERS_DB_PATH) -> dict | None:
+    """Lookup a registered user by ID."""
+    return _lookup_user("id", user_id, db_path)
+
+
+def get_user_by_email(email: str, db_path: str = USERS_DB_PATH) -> dict | None:
+    """Lookup a registered user by normalized email."""
+    clean_email = (email or "").strip().lower()
+    return _lookup_user("email", clean_email, db_path) if clean_email else None
+
+
+def update_user_password(email: str, new_password: str, db_path: str = USERS_DB_PATH) -> None:
+    """Update password hash for an existing user."""
+    clean_email = (email or "").strip().lower()
+    if not new_password or len(new_password) < 8:
+        raise ValueError("Password must be at least 8 characters.")
+
+    init_users_db(db_path)
+    pw_hash = hash_password(new_password)
+    pg_url = get_database_url(db_path)
+
+    if pg_url:
+        import psycopg
+
+        with psycopg.connect(pg_url) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET password_hash = %s WHERE email = %s",
+                    (pw_hash, clean_email),
+                )
+            conn.commit()
+    else:
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ? WHERE email = ?",
+                (pw_hash, clean_email),
+            )
+            conn.commit()
 
 
 def create_access_token(user: dict, expires_hours: int | None = None) -> str:

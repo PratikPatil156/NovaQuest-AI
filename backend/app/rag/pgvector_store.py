@@ -1,20 +1,8 @@
-import os
 from langchain_core.documents import Document
-from get_embedding_function import get_embedding_function
-from populate_database import calculate_chunk_ids
 
-
-def get_database_url() -> str:
-    """Return normalized PostgreSQL connection URL if configured."""
-    url = (os.getenv("DATABASE_URL") or "").strip()
-    if url.startswith("postgres://"):
-        url = "postgresql://" + url[len("postgres://"):]
-    return url
-
-
-def is_postgres_enabled() -> bool:
-    """Return True when a PostgreSQL DATABASE_URL is configured."""
-    return bool(get_database_url())
+from app.core.config import get_database_url
+from app.rag.embeddings import get_embedding_function
+from app.rag.ingestion import calculate_chunk_ids
 
 
 def _vector_literal(vec: list[float]) -> str:
@@ -44,9 +32,7 @@ def init_pgvector_store() -> None:
                 )
                 """
             )
-            cur.execute(
-                "CREATE INDEX IF NOT EXISTS idx_rag_chunks_workspace ON rag_chunks (workspace_id)"
-            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_rag_chunks_workspace ON rag_chunks (workspace_id)")
         conn.commit()
 
 
@@ -80,13 +66,9 @@ def pg_add_chunks(chunks: list[Document], workspace_id: str) -> None:
 
     init_pgvector_store()
     chunks_with_ids = calculate_chunk_ids(chunks)
-    embedding_fn = get_embedding_function()
+    vectors = get_embedding_function().embed_documents([c.page_content for c in chunks_with_ids])
 
-    texts = [c.page_content for c in chunks_with_ids]
-    vectors = embedding_fn.embed_documents(texts)
-
-    db_url = get_database_url()
-    with psycopg.connect(db_url) as conn:
+    with psycopg.connect(get_database_url()) as conn:
         with conn.cursor() as cur:
             for chunk, vec in zip(chunks_with_ids, vectors):
                 meta = chunk.metadata or {}
@@ -156,12 +138,10 @@ def pg_similarity_search(query_text: str, workspace_id: str, k: int = 20) -> lis
             )
             rows = cur.fetchall()
 
-    results: list[tuple[Document, float]] = []
-    for source, page, content, cos_dist in rows:
-        doc = Document(page_content=content, metadata={"source": source, "page": page})
-        # For unit vectors, squared L2 distance == 2 * cosine_distance
-        results.append((doc, float(cos_dist) * 2.0))
-    return results
+    return [
+        (Document(page_content=content, metadata={"source": source, "page": page}), float(cos_dist) * 2.0)
+        for source, page, content, cos_dist in rows
+    ]
 
 
 def pg_fetch_all_chunks(workspace_id: str) -> tuple[list[str], list[dict]]:
@@ -177,6 +157,4 @@ def pg_fetch_all_chunks(workspace_id: str) -> tuple[list[str], list[dict]]:
             )
             rows = cur.fetchall()
 
-    docs = [r[2] for r in rows]
-    metas = [{"source": r[0], "page": r[1]} for r in rows]
-    return docs, metas
+    return [r[2] for r in rows], [{"source": r[0], "page": r[1]} for r in rows]

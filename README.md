@@ -10,7 +10,8 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 
 *   **Multilingual Semantic Search:** Uses `paraphrase-multilingual-MiniLM-L12-v2` local embeddings to support queries in **English, Hindi, and Hinglish** (e.g., *"mene internship kiya hai kya?"*) matched against English documents.
 *   **Cost-Free High-Speed Inference:** Powered by **Groq API** (`openai/gpt-oss-20b`) for ultra-fast, high-accuracy response generation and **HuggingFace** for free, local vector embedding generation (runs entirely on CPU).
-*   **Authentication & Private Workspaces:** Sign Up / Sign In (bcrypt + JWT with SQLite user storage) plus a **Try as Guest** mode; each registered user gets an isolated document folder and ChromaDB vector index.
+*   **Authentication & Private Workspaces:** Mandatory email OTP verification on Sign Up and Forgot Password via **Brevo REST API** (`bcrypt` + JWT with SQLite or Neon PostgreSQL); each registered user gets an isolated workspace.
+*   **LangSmith Observability:** Built-in tracing (`@traceable`) for hybrid retrieval (`HybridRetriever`) and Groq LLM generation (`NovaQuestRAG`) via `LANGSMITH_API_KEY`.
 *   **Rich UI & Markdown Support:** React frontend with inline Markdown parsing (including GFM tables) for bold text, bullet lists, code blocks, and structured responses.
 *   **High Precision Chunking:** Optimized text splitting (`chunk_size=1000`, `chunk_overlap=150`) to preserve section context across resumes and technical notes.
 *   **Strict Grounding (Anti-Hallucination):** Prompts are constrained to answer questions *only* if the facts exist in the retrieved context. If the data isn't found, the system cleanly states it rather than hallucinating answers.
@@ -23,22 +24,39 @@ This project features a high-performance **FastAPI backend**, a modern **React +
 
 ```
 NovaQuest-AI/
-├── backend/                  # FastAPI Server & Python RAG Pipeline
-│   ├── api.py                # FastAPI Web Server & API Endpoints
-│   ├── auth.py               # User Store (SQLite / Neon Postgres), Bcrypt & JWT Auth
-│   ├── pgvector_store.py     # Neon PostgreSQL + pgvector Storage & Similarity Search
-│   ├── get_embedding_function.py # Local HuggingFace or API Endpoint Embeddings
-│   ├── populate_database.py   # Document Chunking & ChromaDB Vector Indexing
-│   ├── query_data.py          # Hybrid Retriever (Vector + BM25 RRF) & CLI Interface
-│   ├── test_rag.py           # Unit Test Suite (pytest) for Chunking, Hybrid Search, Safety & Auth
-│   ├── requirements.txt      # Full Local Python Dependencies
-│   ├── requirements-render.txt # Lightweight Render Free-Tier Dependencies
-│   ├── chroma/               # Persistent Local Vector Database
-│   └── data/                 # Source Document Storage Directory
-├── frontend/                 # React.js + Vite Web Application Dashboard
-├── render.yaml               # Render Blueprint (API + Static Frontend)
-├── .env                      # Environment Configuration & Groq API Key
-└── README.md                 # Project Documentation
+├── backend/
+│   ├── api.py                      # Thin FastAPI entrypoint (`uvicorn api:app`)
+│   ├── populate_database.py        # CLI wrapper for document ingestion
+│   ├── query_data.py               # CLI wrapper for RAG queries
+│   ├── get_embedding_function.py   # Wrapper for embedding selector
+│   ├── pytest.ini
+│   ├── requirements.txt            # Full local Python dependencies
+│   ├── requirements-render.txt     # Lightweight Render Free-Tier dependencies
+│   ├── app/
+│   │   ├── main.py                 # FastAPI app factory, lifespan & CORS
+│   │   ├── core/                   # config.py (env, LangSmith), database.py (SQLite/Neon)
+│   │   ├── schemas/                # Pydantic models (auth.py, rag.py)
+│   │   ├── services/               # auth_service.py, otp_service.py, email_service.py
+│   │   ├── rag/                    # embeddings.py, ingestion.py, pgvector_store.py, retriever.py
+│   │   └── routers/                # health.py, auth.py, documents.py
+│   ├── tests/
+│   │   └── test_rag.py             # Unit test suite (pytest)
+│   ├── chroma/                     # Persistent local vector database
+│   └── data/                       # Source document storage directory
+├── frontend/
+│   └── src/
+│       ├── main.jsx
+│       ├── App.jsx
+│       ├── services/apiClient.js   # API URL builder & auth HTTP helpers
+│       ├── hooks/useAuth.js        # Session & JWT state hook
+│       ├── components/
+│       │   ├── auth/               # AuthPage.jsx, PasswordField.jsx
+│       │   ├── chat/               # ChatWindow.jsx
+│       │   └── sidebar/            # Sidebar.jsx
+│       └── styles/                 # base.css, auth.css, sidebar.css, chat.css
+├── render.yaml                     # Render Blueprint (API + Static Frontend)
+├── .env                            # Environment configuration & API keys
+└── README.md
 ```
 
 ---
@@ -91,7 +109,7 @@ npm run dev
 1. Create a **Neon PostgreSQL** database at [neon.tech](https://neon.tech) and copy its connection string (`DATABASE_URL`).
 2. Get a **HuggingFace Read Token** at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (`HF_API_TOKEN`) so embeddings run via API within Render's 512 MB RAM limit.
 3. On [Render](https://render.com), choose **New → Blueprint** and connect your GitHub repo (`render.yaml` is included):
-   - **`novaquest-api` (Web Service):** Set `GROQ_API_KEY`, `DATABASE_URL`, `HF_API_TOKEN`, and `FRONTEND_URL` (your static site URL, e.g. `https://novaquest-web.onrender.com`).
+   - **`novaquest-api` (Web Service):** Set `GROQ_API_KEY`, `DATABASE_URL`, `HF_API_TOKEN`, `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `LANGSMITH_API_KEY` *(optional, for tracing)*, and `FRONTEND_URL` (your static site URL, e.g. `https://novaquest-web.onrender.com`).
    - **`novaquest-web` (Static Site):** Set `VITE_API_URL` to your backend service URL (e.g. `https://novaquest-api.onrender.com`).
 
 

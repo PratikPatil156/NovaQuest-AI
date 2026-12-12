@@ -1,11 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import Sidebar from './components/Sidebar';
-import ChatWindow from './components/ChatWindow';
-import AuthPage from './components/AuthPage';
-import { apiUrl } from './api';
+import Sidebar from './components/sidebar/Sidebar';
+import ChatWindow from './components/chat/ChatWindow';
+import AuthPage from './components/auth/AuthPage';
+import { useAuth } from './hooks/useAuth';
 
-const TOKEN_STORAGE_KEY = 'novaquest_auth_token';
-const USER_STORAGE_KEY = 'novaquest_auth_user';
+const EMPTY_STATS = { connected: false, has_api_key: false, chunk_count: 0, documents: [] };
 
 const createMessageId = () =>
   typeof crypto !== 'undefined' && crypto.randomUUID
@@ -25,102 +24,24 @@ const loadSavedMessages = (userId) => {
 };
 
 export default function App() {
-  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '');
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem(USER_STORAGE_KEY);
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [isCheckingAuth, setIsCheckingAuth] = useState(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
-
-  const [stats, setStats] = useState({
-    connected: false,
-    has_api_key: false,
-    chunk_count: 0,
-    documents: []
-  });
-
+  const { token, user, isCheckingAuth, handleAuthSuccess, logout, authFetch } = useAuth();
+  const [stats, setStats] = useState(EMPTY_STATS);
   const [messages, setMessages] = useState(() => loadSavedMessages(user?.id));
   const [isUploading, setIsUploading] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleLogout = useCallback(() => {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(USER_STORAGE_KEY);
-    setToken('');
-    setUser(null);
-    setMessages([]);
-    setStats({
-      connected: false,
-      has_api_key: false,
-      chunk_count: 0,
-      documents: []
-    });
-  }, []);
-
-  const handleAuthSuccess = useCallback((accessToken, authUser) => {
-    localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(authUser));
-    setToken(accessToken);
-    setUser(authUser);
+  const onAuth = useCallback((accessToken, authUser) => {
+    handleAuthSuccess(accessToken, authUser);
     setMessages(loadSavedMessages(authUser?.id));
-    setIsCheckingAuth(false);
-  }, []);
+  }, [handleAuthSuccess]);
 
-  const authFetch = useCallback(async (url, options = {}) => {
-    const headers = new Headers(options.headers || {});
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-    const response = await fetch(apiUrl(url), { ...options, headers });
-    if (response.status === 401) {
-      handleLogout();
-    }
-    return response;
-  }, [token, handleLogout]);
+  const onLogout = useCallback(() => {
+    logout();
+    setMessages([]);
+    setStats(EMPTY_STATS);
+  }, [logout]);
 
-  // Verify existing stored token on initial mount
-  useEffect(() => {
-    let isMounted = true;
-    if (!token) {
-      return undefined;
-    }
-
-    const verifySession = async () => {
-      try {
-        const response = await fetch(apiUrl('/api/auth/me'), {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!isMounted) return;
-        if (response.ok) {
-          const data = await response.json();
-          if (isMounted && data.user) {
-            setUser(data.user);
-            localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
-          }
-        } else if (response.status === 401) {
-          handleLogout();
-        }
-      } catch (error) {
-        console.error('Session verification error:', error);
-      } finally {
-        if (isMounted) {
-          setIsCheckingAuth(false);
-        }
-      }
-    };
-
-    verifySession();
-    return () => {
-      isMounted = false;
-    };
-  }, [token, handleLogout]);
-
-  // Save messages to localStorage scoped per user whenever they change
   useEffect(() => {
     if (!user?.id) return;
     try {
@@ -130,7 +51,6 @@ export default function App() {
     }
   }, [messages, user?.id]);
 
-  // Fetch workspace stats when authenticated
   useEffect(() => {
     if (!token || !user) return undefined;
     let isMounted = true;
@@ -143,13 +63,11 @@ export default function App() {
           const data = await response.json();
           if (isMounted) setStats(data);
         } else {
-          setStats(prev => ({ ...prev, connected: false }));
+          setStats((prev) => ({ ...prev, connected: false }));
         }
       } catch (error) {
         console.error('API Connection Error:', error);
-        if (isMounted) {
-          setStats(prev => ({ ...prev, connected: false }));
-        }
+        if (isMounted) setStats((prev) => ({ ...prev, connected: false }));
       }
     };
 
@@ -161,34 +79,28 @@ export default function App() {
     };
   }, [token, user, authFetch]);
 
-  // Multi-file upload ingestion pipeline handler
   const handleUpload = async (files) => {
     if (files.length === 0) return;
     setIsUploading(true);
-
     const formData = new FormData();
     for (let i = 0; i < files.length; i++) {
       formData.append('files', files[i]);
     }
 
     try {
-      const response = await authFetch('/api/upload', {
-        method: 'POST',
-        body: formData,
-      });
-
+      const response = await authFetch('/api/upload', { method: 'POST', body: formData });
       if (response.ok) {
         const result = await response.json();
-        setStats(prev => ({
+        setStats((prev) => ({
           ...prev,
           connected: true,
           chunk_count: result.chunk_count,
-          documents: result.documents
+          documents: result.documents,
         }));
         if (result.summary?.failed_count > 0) {
           const failedDetails = (result.details || [])
-            .filter(d => d.status === 'failed')
-            .map(d => `${d.filename}: ${d.error}`)
+            .filter((d) => d.status === 'failed')
+            .map((d) => `${d.filename}: ${d.error}`)
             .join('\n');
           alert(`Some files failed to ingest:\n${failedDetails}`);
         }
@@ -198,26 +110,24 @@ export default function App() {
       }
     } catch (error) {
       console.error('Error uploading files:', error);
-      alert('Network error uploading files. Ensure the FastAPI backend is running.');
+      alert('Network error uploading files. Ensure the backend service is running.');
     } finally {
       setIsUploading(false);
     }
   };
 
-  // Single-file deletion handler
   const handleDeleteDoc = async (filename) => {
     try {
       const response = await authFetch(`/api/documents/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
       });
-
       if (response.ok) {
         const result = await response.json();
-        setStats(prev => ({
+        setStats((prev) => ({
           ...prev,
           connected: true,
           chunk_count: result.chunk_count,
-          documents: result.documents
+          documents: result.documents,
         }));
       } else if (response.status !== 401) {
         alert('Could not delete document.');
@@ -227,21 +137,12 @@ export default function App() {
     }
   };
 
-  // Quantum database wipe reset handler
   const handleResetDb = async () => {
     setIsResetting(true);
     try {
-      const response = await authFetch('/api/reset', {
-        method: 'POST',
-      });
-
+      const response = await authFetch('/api/reset', { method: 'POST' });
       if (response.ok) {
-        setStats(prev => ({
-          ...prev,
-          connected: true,
-          chunk_count: 0,
-          documents: []
-        }));
+        setStats((prev) => ({ ...prev, connected: true, chunk_count: 0, documents: [] }));
         setMessages([]);
       } else if (response.status !== 401) {
         alert('Error resetting database.');
@@ -253,45 +154,30 @@ export default function App() {
     }
   };
 
-  // Delete a specific message or Q&A pair by index
   const handleDeleteMessage = (indexToDelete) => {
-    setMessages(prev => {
+    setMessages((prev) => {
       const targetMsg = prev[indexToDelete];
-      if (targetMsg && targetMsg.role === 'user' && prev[indexToDelete + 1] && prev[indexToDelete + 1].role === 'assistant') {
+      if (targetMsg?.role === 'user' && prev[indexToDelete + 1]?.role === 'assistant') {
         return prev.filter((_, idx) => idx !== indexToDelete && idx !== indexToDelete + 1);
       }
       return prev.filter((_, idx) => idx !== indexToDelete);
     });
   };
 
-  // Clear all messages
-  const handleClearMessages = () => {
-    setMessages([]);
-  };
-
-  // Chat prompting query execution
   const handleSend = async (queryText) => {
-    const userMessage = { id: createMessageId(), role: 'user', content: queryText };
-    setMessages(prev => [...prev, userMessage]);
+    setMessages((prev) => [...prev, { id: createMessageId(), role: 'user', content: queryText }]);
     setIsLoading(true);
 
     try {
       const response = await authFetch('/api/query', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: queryText }),
       });
 
       if (response.ok) {
         const result = await response.json();
-        const assistantMessage = {
-          id: createMessageId(),
-          role: 'assistant',
-          content: result.answer
-        };
-        setMessages(prev => [...prev, assistantMessage]);
+        setMessages((prev) => [...prev, { id: createMessageId(), role: 'assistant', content: result.answer }]);
       } else if (response.status !== 401) {
         let errDetail = 'The retrieval synthesis system encountered an internal execution exception.';
         try {
@@ -300,21 +186,21 @@ export default function App() {
         } catch {
           // Ignore non-JSON error responses
         }
-        const assistantMessage = {
-          id: createMessageId(),
-          role: 'assistant',
-          content: `❌ **Quantum Core Connection Fault:** ${errDetail}`
-        };
-        setMessages(prev => [...prev, assistantMessage]);
+        setMessages((prev) => [
+          ...prev,
+          { id: createMessageId(), role: 'assistant', content: `❌ **Core Connection Fault:** ${errDetail}` },
+        ]);
       }
     } catch (error) {
       console.error('Error querying engine:', error);
-      const assistantMessage = {
-        id: createMessageId(),
-        role: 'assistant',
-        content: '❌ **Network Connection Fault:** Could not establish communication links with the backend services. Verify the server is running on port `8000`.'
-      };
-      setMessages(prev => [...prev, assistantMessage]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: createMessageId(),
+          role: 'assistant',
+          content: '❌ **Network Connection Fault:** Could not reach the backend service.',
+        },
+      ]);
     } finally {
       setIsLoading(false);
     }
@@ -324,37 +210,37 @@ export default function App() {
     return (
       <div className="auth-loading-screen">
         <div className="typing-indicator">
-          <div className="typing-dot"></div>
-          <div className="typing-dot"></div>
-          <div className="typing-dot"></div>
+          <div className="typing-dot" />
+          <div className="typing-dot" />
+          <div className="typing-dot" />
         </div>
       </div>
     );
   }
 
   if (!token || !user) {
-    return <AuthPage onAuthSuccess={handleAuthSuccess} />;
+    return <AuthPage onAuthSuccess={onAuth} />;
   }
 
   return (
     <div className="app-container">
-      <Sidebar 
+      <Sidebar
         stats={stats}
         user={user}
-        onLogout={handleLogout}
+        onLogout={onLogout}
         onUpload={handleUpload}
         onDeleteDoc={handleDeleteDoc}
         onResetDb={handleResetDb}
         isUploading={isUploading}
         isResetting={isResetting}
       />
-      <ChatWindow 
+      <ChatWindow
         messages={messages}
         onSend={handleSend}
         isLoading={isLoading}
         hasDocs={stats.chunk_count > 0}
         onDeleteMessage={handleDeleteMessage}
-        onClearMessages={handleClearMessages}
+        onClearMessages={() => setMessages([])}
       />
     </div>
   );

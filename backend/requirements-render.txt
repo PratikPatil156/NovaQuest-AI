@@ -3,6 +3,7 @@ langchain
 langchain-community
 langchain-groq
 langchain-huggingface
+langsmith
 huggingface_hub
 pypdf
 psycopg[binary]

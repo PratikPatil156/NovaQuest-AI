@@ -2,6 +2,10 @@ const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
 
 export const apiUrl = (path) => `${API_BASE_URL}${path}`;
 
+export function warmUpBackend() {
+  fetch(apiUrl('/api/health'), { method: 'GET', cache: 'no-store' }).catch(() => {});
+}
+
 export async function postJson(path, body) {
   const response = await fetch(apiUrl(path), {
     method: 'POST',

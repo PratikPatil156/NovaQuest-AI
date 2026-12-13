@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { authApi } from '../../services/apiClient';
+import { useState, useEffect } from 'react';
+import { authApi, warmUpBackend } from '../../services/apiClient';
 import PasswordField from './PasswordField';
 
 export default function AuthPage({ onAuthSuccess }) {
@@ -16,6 +16,10 @@ export default function AuthPage({ onAuthSuccess }) {
 
   const isSignUp = mode === 'signup';
   const isForgot = mode === 'forgot';
+
+  useEffect(() => {
+    warmUpBackend();
+  }, []);
 
   const switchMode = (nextMode) => {
     setMode(nextMode);

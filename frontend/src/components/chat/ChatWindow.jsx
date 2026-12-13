@@ -1,14 +1,57 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+const REMARK_PLUGINS = [remarkGfm];
+
+const MARKDOWN_COMPONENTS = {
+  table: ({ children }) => (
+    <div className="table-scroll-wrapper">
+      <table>{children}</table>
+    </div>
+  ),
+};
+
+const MessageBubble = memo(function MessageBubble({ msg, index, onDeleteMessage }) {
+  return (
+    <div className={`message-row ${msg.role}`}>
+      <div className="avatar">
+        {msg.role === 'user' ? '👨‍💻' : '🤖'}
+      </div>
+      <div className="message-content">
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          components={MARKDOWN_COMPONENTS}
+        >
+          {msg.content}
+        </ReactMarkdown>
+      </div>
+      {onDeleteMessage && msg.role === 'user' && (
+        <button
+          className="delete-msg-btn"
+          title="Delete question and answer"
+          aria-label="Delete question and answer"
+          onClick={() => onDeleteMessage(index)}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+          </svg>
+        </button>
+      )}
+    </div>
+  );
+});
 
 export default function ChatWindow({
   messages,
   onSend,
   isLoading,
   hasDocs,
+  docCount = 0,
   onDeleteMessage,
   onClearMessages,
+  onOpenSidebar,
 }) {
   const [input, setInput] = useState('');
   const scrollRef = useRef(null);
@@ -46,6 +89,22 @@ export default function ChatWindow({
     <main className="main-workspace">
       <header className="workspace-header">
         <div className="header-left">
+          {onOpenSidebar && (
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              onClick={onOpenSidebar}
+              aria-label="Open documents sidebar"
+              title="Documents & Settings"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="3" y1="6" x2="21" y2="6" />
+                <line x1="3" y1="12" x2="21" y2="12" />
+                <line x1="3" y1="18" x2="21" y2="18" />
+              </svg>
+              {docCount > 0 && <span className="mobile-menu-badge">{docCount}</span>}
+            </button>
+          )}
           <div className="header-icon-badge" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
@@ -70,7 +129,7 @@ export default function ChatWindow({
                 <polyline points="3 6 5 6 21 6" />
                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
               </svg>
-              Clear Chat
+              <span className="clear-chat-label">Clear Chat</span>
             </button>
           )}
         </div>
@@ -104,40 +163,24 @@ export default function ChatWindow({
                 ? 'Ask questions across your indexed documents in English, Hindi, or Hinglish.'
                 : 'Upload PDF, TXT, or Markdown files from the sidebar to start querying your knowledge base.'}
             </p>
+            {!hasDocs && onOpenSidebar && (
+              <button
+                type="button"
+                className="welcome-upload-cta"
+                onClick={onOpenSidebar}
+              >
+                + Open Sidebar & Upload Files
+              </button>
+            )}
           </div>
         ) : (
           messages.map((msg, index) => (
-            <div key={msg.id ?? index} className={`message-row ${msg.role}`}>
-              <div className="avatar">
-                {msg.role === 'user' ? '👨‍💻' : '🤖'}
-              </div>
-              <div className="message-content">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    table: ({ children }) => (
-                      <div className="table-scroll-wrapper">
-                        <table>{children}</table>
-                      </div>
-                    ),
-                  }}
-                >
-                  {msg.content}
-                </ReactMarkdown>
-              </div>
-              {onDeleteMessage && msg.role === 'user' && (
-                <button
-                  className="delete-msg-btn"
-                  title="Delete question and answer"
-                  onClick={() => onDeleteMessage(index)}
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <polyline points="3 6 5 6 21 6" />
-                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                  </svg>
-                </button>
-              )}
-            </div>
+            <MessageBubble
+              key={msg.id ?? index}
+              msg={msg}
+              index={index}
+              onDeleteMessage={onDeleteMessage}
+            />
           ))
         )}
 

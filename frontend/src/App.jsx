@@ -1,8 +1,21 @@
-import { useState, useEffect, useCallback } from 'react';
-import Sidebar from './components/sidebar/Sidebar';
-import ChatWindow from './components/chat/ChatWindow';
-import AuthPage from './components/auth/AuthPage';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { useAuth } from './hooks/useAuth';
+
+const Sidebar = lazy(() => import('./components/sidebar/Sidebar'));
+const ChatWindow = lazy(() => import('./components/chat/ChatWindow'));
+const AuthPage = lazy(() => import('./components/auth/AuthPage'));
+
+function FullScreenLoader() {
+  return (
+    <div className="auth-loading-screen">
+      <div className="typing-indicator">
+        <div className="typing-dot" />
+        <div className="typing-dot" />
+        <div className="typing-dot" />
+      </div>
+    </div>
+  );
+}
 
 const EMPTY_STATS = { connected: false, has_api_key: false, chunk_count: 0, documents: [] };
 
@@ -30,8 +43,11 @@ export default function App() {
   const [isUploading, setIsUploading] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   const onAuth = useCallback((accessToken, authUser) => {
+    setIsConnecting(true);
     handleAuthSuccess(accessToken, authUser);
     setMessages(loadSavedMessages(authUser?.id));
   }, [handleAuthSuccess]);
@@ -40,7 +56,18 @@ export default function App() {
     logout();
     setMessages([]);
     setStats(EMPTY_STATS);
+    setIsConnecting(true);
+    setIsSidebarOpen(false);
   }, [logout]);
+
+  useEffect(() => {
+    if (!isSidebarOpen) return undefined;
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setIsSidebarOpen(false);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [isSidebarOpen]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -68,6 +95,8 @@ export default function App() {
       } catch (error) {
         console.error('API Connection Error:', error);
         if (isMounted) setStats((prev) => ({ ...prev, connected: false }));
+      } finally {
+        if (isMounted) setIsConnecting(false);
       }
     };
 
@@ -154,7 +183,7 @@ export default function App() {
     }
   };
 
-  const handleDeleteMessage = (indexToDelete) => {
+  const handleDeleteMessage = useCallback((indexToDelete) => {
     setMessages((prev) => {
       const targetMsg = prev[indexToDelete];
       if (targetMsg?.role === 'user' && prev[indexToDelete + 1]?.role === 'assistant') {
@@ -162,7 +191,11 @@ export default function App() {
       }
       return prev.filter((_, idx) => idx !== indexToDelete);
     });
-  };
+  }, []);
+
+  const handleClearMessages = useCallback(() => {
+    setMessages([]);
+  }, []);
 
   const handleSend = async (queryText) => {
     setMessages((prev) => [...prev, { id: createMessageId(), role: 'user', content: queryText }]);
@@ -207,41 +240,49 @@ export default function App() {
   };
 
   if (isCheckingAuth && !user) {
-    return (
-      <div className="auth-loading-screen">
-        <div className="typing-indicator">
-          <div className="typing-dot" />
-          <div className="typing-dot" />
-          <div className="typing-dot" />
-        </div>
-      </div>
-    );
+    return <FullScreenLoader />;
   }
 
   if (!token || !user) {
-    return <AuthPage onAuthSuccess={onAuth} />;
+    return (
+      <Suspense fallback={<FullScreenLoader />}>
+        <AuthPage onAuthSuccess={onAuth} />
+      </Suspense>
+    );
   }
 
   return (
-    <div className="app-container">
-      <Sidebar
-        stats={stats}
-        user={user}
-        onLogout={onLogout}
-        onUpload={handleUpload}
-        onDeleteDoc={handleDeleteDoc}
-        onResetDb={handleResetDb}
-        isUploading={isUploading}
-        isResetting={isResetting}
-      />
-      <ChatWindow
-        messages={messages}
-        onSend={handleSend}
-        isLoading={isLoading}
-        hasDocs={stats.chunk_count > 0}
-        onDeleteMessage={handleDeleteMessage}
-        onClearMessages={() => setMessages([])}
-      />
-    </div>
+    <Suspense fallback={<FullScreenLoader />}>
+      <div className="app-container">
+        <div
+          className={`sidebar-backdrop ${isSidebarOpen ? 'is-open' : ''}`}
+          onClick={() => setIsSidebarOpen(false)}
+          aria-hidden="true"
+        />
+        <Sidebar
+          stats={stats}
+          user={user}
+          onLogout={onLogout}
+          onUpload={handleUpload}
+          onDeleteDoc={handleDeleteDoc}
+          onResetDb={handleResetDb}
+          isUploading={isUploading}
+          isResetting={isResetting}
+          isConnecting={isConnecting}
+          isOpen={isSidebarOpen}
+          onClose={() => setIsSidebarOpen(false)}
+        />
+        <ChatWindow
+          messages={messages}
+          onSend={handleSend}
+          isLoading={isLoading}
+          hasDocs={stats.chunk_count > 0}
+          docCount={stats.documents?.length || 0}
+          onDeleteMessage={handleDeleteMessage}
+          onClearMessages={handleClearMessages}
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+        />
+      </div>
+    </Suspense>
   );
 }

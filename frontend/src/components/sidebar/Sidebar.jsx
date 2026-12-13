@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo, memo } from 'react';
 
-export default function Sidebar({
+function Sidebar({
   stats,
   user,
   onLogout,
@@ -9,6 +9,9 @@ export default function Sidebar({
   onResetDb,
   isUploading,
   isResetting,
+  isConnecting,
+  isOpen,
+  onClose,
 }) {
   const [isDragOver, setIsDragOver] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -16,11 +19,13 @@ export default function Sidebar({
   const fileInputRef = useRef(null);
   const resetTimerRef = useRef(null);
 
-  const docs = stats.documents || [];
-  const trimmedSearch = searchQuery.trim().toLowerCase();
-  const filteredDocs = trimmedSearch
-    ? docs.filter((doc) => doc.toLowerCase().includes(trimmedSearch))
-    : docs;
+  const docs = useMemo(() => stats.documents || [], [stats.documents]);
+  const filteredDocs = useMemo(() => {
+    const trimmedSearch = searchQuery.trim().toLowerCase();
+    return trimmedSearch
+      ? docs.filter((doc) => doc.toLowerCase().includes(trimmedSearch))
+      : docs;
+  }, [docs, searchQuery]);
 
   useEffect(() => () => {
     if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
@@ -60,30 +65,60 @@ export default function Sidebar({
     resetTimerRef.current = setTimeout(() => setConfirmReset(false), 4000);
   };
 
+  const connectionState = stats.connected
+    ? 'online'
+    : isConnecting
+      ? 'connecting'
+      : 'offline';
+
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${isOpen ? 'is-open' : ''}`} aria-label="Knowledge Base Sidebar">
       <div className="sidebar-header">
-        <div className="logo-container">
-          <svg viewBox="0 0 24 24">
-            <path d="M12 2c-.1 0-.2.1-.2.2l-1.2 4.4a1 1 0 0 1-.7.7L5.5 8.5c-.1 0-.2.1-.2.2s.1.2.2.2l4.4 1.2c.3.1.6.4.7.7l1.2 4.4c0 .1.1.2.2.2s.2-.1.2-.2l1.2-4.4c.1-.3.4-.6.7-.7l4.4-1.2c.1 0 .2-.1.2-.2s-.1-.2-.2-.2l-4.4-1.2a1 1 0 0 1-.7-.7L12.2 2.2c0-.1-.1-.2-.2-.2z" />
-            <path d="M19 15c-.05 0-.1.05-.1.1l-.6 2.2a.5.5 0 0 1-.35.35l-2.2.6c-.05 0-.1.05-.1.1s.05.1.1.1l2.2.6c.15.05.3.2.35.35l.6 2.2c0 .05.05.1.1.1s.1-.05.1-.1l.6-2.2a.5.5 0 0 1 .35-.35l2.2-.6c.05 0 .1-.05.1-.1s-.05-.1-.1-.1l-2.2-.6a.5.5 0 0 1-.35-.35l-.6-2.2c0-.05-.05-.1-.1-.1z" />
-          </svg>
+        <div className="sidebar-brand-group">
+          <div className="logo-container">
+            <svg viewBox="0 0 24 24">
+              <path d="M12 2c-.1 0-.2.1-.2.2l-1.2 4.4a1 1 0 0 1-.7.7L5.5 8.5c-.1 0-.2.1-.2.2s.1.2.2.2l4.4 1.2c.3.1.6.4.7.7l1.2 4.4c0 .1.1.2.2.2s.2-.1.2-.2l1.2-4.4c.1-.3.4-.6.7-.7l4.4-1.2c.1 0 .2-.1.2-.2s-.1-.2-.2-.2l-4.4-1.2a1 1 0 0 1-.7-.7L12.2 2.2c0-.1-.1-.2-.2-.2z" />
+              <path d="M19 15c-.05 0-.1.05-.1.1l-.6 2.2a.5.5 0 0 1-.35.35l-2.2.6c-.05 0-.1.05-.1.1s.05.1.1.1l2.2.6c.15.05.3.2.35.35l.6 2.2c0 .05.05.1.1.1s.1-.05.1-.1l.6-2.2a.5.5 0 0 1 .35-.35l2.2-.6c.05 0 .1-.05.1-.1s-.05-.1-.1-.1l-2.2-.6a.5.5 0 0 1-.35-.35l-.6-2.2c0-.05-.05-.1-.1-.1z" />
+            </svg>
+          </div>
+          <div className="logo-title-group">
+            <h1>
+              <span className="auth-brand-white">NovaQuest</span>{' '}
+              <span className="auth-brand-accent">AI</span>
+            </h1>
+          </div>
         </div>
-        <div className="logo-title-group">
-          <h1>
-            <span className="auth-brand-white">NovaQuest</span>{' '}
-            <span className="auth-brand-accent">AI</span>
-          </h1>
-        </div>
+        {onClose && (
+          <button
+            type="button"
+            className="sidebar-close-btn"
+            onClick={onClose}
+            aria-label="Close sidebar"
+            title="Close sidebar"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        )}
       </div>
 
       <div className="sidebar-scrollable-content">
-        <div className={`connection-badge ${stats.connected ? 'is-online' : 'is-offline'}`}>
+        <div className={`connection-badge is-${connectionState}`}>
           <div className="connection-left">
-            <span className={`status-dot ${stats.connected ? 'connected' : 'disconnected'}`} />
-            <span>{stats.connected ? 'Engine Active' : 'Offline'}</span>
+            <span className={`status-dot ${connectionState === 'online' ? 'connected' : connectionState === 'connecting' ? 'connecting' : 'disconnected'}`} />
+            <span>
+              {connectionState === 'online'
+                ? 'Engine Active'
+                : connectionState === 'connecting'
+                  ? 'Waking Engine...'
+                  : 'Offline'}
+            </span>
           </div>
-          <span className="connection-tag">{stats.connected ? 'ONLINE' : 'DOWN'}</span>
+          <span className="connection-tag">
+            {connectionState === 'online' ? 'ONLINE' : connectionState === 'connecting' ? 'SYNC' : 'DOWN'}
+          </span>
         </div>
 
         {stats.connected && !stats.has_api_key && (
@@ -197,11 +232,11 @@ export default function Sidebar({
 
         {user && onLogout && (
           <div className="sidebar-user-row">
-            <div className="sidebar-user-meta" title={user.email || 'Guest Session'}>
-              <div className="sidebar-user-avatar">{(user.name || 'G').charAt(0).toUpperCase()}</div>
+            <div className="sidebar-user-meta" title={user.email || 'Account'}>
+              <div className="sidebar-user-avatar">{(user.name || 'U').charAt(0).toUpperCase()}</div>
               <div className="sidebar-user-text">
                 <span className="sidebar-user-name">{user.name}</span>
-                <span className="sidebar-user-sub">{user.is_guest ? 'Guest session' : user.email}</span>
+                <span className="sidebar-user-sub">{user.email}</span>
               </div>
             </div>
             <button
@@ -223,3 +258,5 @@ export default function Sidebar({
     </aside>
   );
 }
+
+export default memo(Sidebar);

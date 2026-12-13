@@ -30,9 +30,11 @@ def get_database_url(db_path_override: str | None = None) -> str:
     """Return normalized PostgreSQL URL unless an explicit local SQLite path override was passed."""
     if db_path_override is not None and db_path_override != USERS_DB_PATH:
         return ""
-    url = (os.getenv("DATABASE_URL") or "").strip()
+    url = (os.getenv("DATABASE_URL") or "").strip().strip("'\"")
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://"):]
+    if url and "?" not in url and "sslmode=" in url:
+        url = url.replace("sslmode=", "?sslmode=", 1)
     return url
 
 

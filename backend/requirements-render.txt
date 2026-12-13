@@ -1,6 +1,8 @@
 # Lightweight Render Free-Tier Dependencies (uses HF_API_TOKEN + Neon pgvector, no local PyTorch)
 langchain
+langchain-core
 langchain-community
+langchain-text-splitters
 langchain-groq
 langchain-huggingface
 langsmith

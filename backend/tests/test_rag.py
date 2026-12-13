@@ -154,6 +154,9 @@ def test_pgvector_url_normalization_and_literal(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgres://user:pass@ep-cool.neon.tech/neondb?sslmode=require")
     assert is_postgres_enabled() is True
     assert get_database_url().startswith("postgresql://")
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@ep-cool.neon.tech/neondbsslmode=require&channel_binding=require")
+    assert get_database_url() == "postgresql://user:pass@ep-cool.neon.tech/neondb?sslmode=require&channel_binding=require"
     assert _vector_literal([0.1, -0.25, 1]) == "[0.10000000,-0.25000000,1.00000000]"
 
 

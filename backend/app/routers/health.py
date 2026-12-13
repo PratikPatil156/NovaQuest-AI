@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.core.config import configure_langsmith, is_postgres_enabled
+from app.rag.embeddings import get_active_embedding_provider
 
 router = APIRouter(prefix="/api", tags=["health"])
 
@@ -11,5 +12,6 @@ async def health_check():
     return {
         "status": "ok",
         "storage": "postgres" if is_postgres_enabled() else "local",
+        "embedding_provider": get_active_embedding_provider(),
         "langsmith_enabled": configure_langsmith(),
     }

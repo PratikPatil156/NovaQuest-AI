@@ -221,7 +221,19 @@ async def upload_files(
                 success_count += 1
             except Exception as process_err:
                 print(f"Error processing document {filename}: {process_err}")
-                results_details.append({"filename": filename, "status": "failed", "error": "Processing error while indexing document."})
+                err_text = str(process_err)
+                if "402" in err_text or "Payment Required" in err_text:
+                    user_err = (
+                        "Embedding provider returned 402 Payment Required. "
+                        "Configure free GEMINI_API_KEY in backend environment variables."
+                    )
+                elif "401" in err_text or "403" in err_text or "API_KEY_INVALID" in err_text:
+                    user_err = "Embedding API key is invalid or unauthorized. Check GEMINI_API_KEY."
+                elif "GEMINI_API_KEY" in err_text:
+                    user_err = err_text
+                else:
+                    user_err = "Processing error while indexing document."
+                results_details.append({"filename": filename, "status": "failed", "error": user_err})
                 failed_count += 1
 
         chunk_count, updated_docs = (

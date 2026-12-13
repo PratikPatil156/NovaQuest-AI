@@ -3,6 +3,11 @@ import pytest
 from langchain_core.documents import Document
 
 from app.core.config import configure_langsmith, get_database_url, is_postgres_enabled
+from app.rag.embeddings import (
+    GeminiRestEmbeddings,
+    get_active_embedding_provider,
+    get_embedding_function,
+)
 from app.rag.ingestion import (
     calculate_chunk_ids,
     resolve_safe_data_path,
@@ -215,3 +220,51 @@ def test_configure_langsmith_sets_tracing_when_key_present(monkeypatch):
     assert os.environ["LANGSMITH_TRACING"] == "true"
     assert os.environ["LANGCHAIN_TRACING_V2"] == "true"
     assert os.environ["LANGSMITH_PROJECT"] == "NovaQuest-AI"
+
+
+def test_gemini_embedding_provider_selection_and_rest_client(monkeypatch):
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "HF_API_TOKEN", "HUGGINGFACEHUB_API_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    assert get_active_embedding_provider() == "local"
+
+    monkeypatch.setenv("HF_API_TOKEN", "hf_test_token")
+    assert get_active_embedding_provider() == "huggingface_endpoint"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza_test_key")
+    assert get_active_embedding_provider() == "gemini"
+    emb = get_embedding_function()
+    assert isinstance(emb, GeminiRestEmbeddings)
+
+    calls = []
+
+    class DummyResp:
+        def __init__(self, status_code, body):
+            self.status_code = status_code
+            self._body = body
+            self.text = str(body)
+
+        def json(self):
+            return self._body
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append((url, headers, json))
+        if url.endswith(":batchEmbedContents"):
+            return DummyResp(
+                200,
+                {"embeddings": [{"values": [3.0, 4.0]}, {"values": [0.0, 5.0]}]},
+            )
+        return DummyResp(200, {"embedding": {"values": [6.0, 8.0]}})
+
+    monkeypatch.setattr("app.rag.embeddings.requests.post", fake_post)
+
+    doc_vecs = emb.embed_documents(["hello\nworld", "second doc"])
+    assert len(doc_vecs) == 2
+    assert pytest.approx(doc_vecs[0], rel=1e-6) == [0.6, 0.8]
+    assert pytest.approx(doc_vecs[1], rel=1e-6) == [0.0, 1.0]
+    assert calls[0][2]["requests"][0]["outputDimensionality"] == 384
+    assert calls[0][2]["requests"][0]["taskType"] == "RETRIEVAL_DOCUMENT"
+
+    q_vec = emb.embed_query("search query")
+    assert pytest.approx(q_vec, rel=1e-6) == [0.6, 0.8]
+    assert calls[1][2]["outputDimensionality"] == 384
+    assert calls[1][2]["taskType"] == "RETRIEVAL_QUERY"

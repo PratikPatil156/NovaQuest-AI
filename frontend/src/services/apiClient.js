@@ -21,5 +21,4 @@ export const authApi = {
   login: (payload) => postJson('/api/auth/login', payload),
   forgotPassword: (email) => postJson('/api/auth/forgot-password', { email }),
   resetPassword: (payload) => postJson('/api/auth/reset-password', payload),
-  guestLogin: () => postJson('/api/auth/guest', {}),
 };

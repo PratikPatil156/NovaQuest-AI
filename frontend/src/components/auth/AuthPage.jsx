@@ -109,20 +109,6 @@ export default function AuthPage({ onAuthSuccess }) {
     }
   };
 
-  const handleGuestLogin = async () => {
-    setError('');
-    setSuccessMsg('');
-    setIsSubmitting(true);
-    try {
-      const data = await authApi.guestLogin();
-      onAuthSuccess(data.access_token, data.user);
-    } catch (err) {
-      setError(err.message || 'Could not start guest session.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   const headerTitle = isForgot
     ? (otpSent ? 'Set new password' : 'Reset your password')
     : isSignUp
@@ -260,10 +246,10 @@ export default function AuthPage({ onAuthSuccess }) {
               {submitLabel}
             </button>
 
-            {otpSent && (isSignUp || isForgot) ? (
+            {otpSent && (isSignUp || isForgot) && (
               <button
                 type="button"
-                className="auth-guest-btn"
+                className="auth-secondary-btn"
                 onClick={() => {
                   setOtpSent(false);
                   setOtp('');
@@ -274,16 +260,7 @@ export default function AuthPage({ onAuthSuccess }) {
               >
                 Back
               </button>
-            ) : !isForgot ? (
-              <button
-                type="button"
-                className="auth-guest-btn"
-                onClick={handleGuestLogin}
-                disabled={isSubmitting}
-              >
-                Try as Guest
-              </button>
-            ) : null}
+            )}
           </form>
 
           <div className="auth-switch-row">

@@ -133,13 +133,6 @@ async def login(payload: LoginRequest):
     return {"access_token": create_access_token(user), "token_type": "bearer", "user": user}
 
 
-@router.post("/guest")
-async def guest_login():
-    """Issue a temporary guest access token."""
-    guest_user = {"id": "guest", "name": "Guest", "email": "", "is_guest": True}
-    return {"access_token": create_access_token(guest_user), "token_type": "bearer", "user": guest_user}
-
-
 @router.get("/me")
 async def get_me(current_user: dict = Depends(get_current_user)):
     """Return the currently authenticated user profile."""

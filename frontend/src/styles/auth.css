@@ -240,7 +240,7 @@
 .auth-primary-btn:active:not(:disabled) { transform: scale(0.99); }
 .auth-primary-btn:disabled { opacity: 0.65; cursor: not-allowed; }
 
-.auth-guest-btn {
+.auth-secondary-btn {
   width: 100%;
   height: 44px;
   border-radius: 10px;
@@ -254,12 +254,12 @@
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
-.auth-guest-btn:hover:not(:disabled) {
+.auth-secondary-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.26);
   background: rgba(255, 255, 255, 0.04);
 }
 
-.auth-guest-btn:disabled { opacity: 0.65; cursor: not-allowed; }
+.auth-secondary-btn:disabled { opacity: 0.65; cursor: not-allowed; }
 
 .auth-switch-row {
   margin-top: 20px;

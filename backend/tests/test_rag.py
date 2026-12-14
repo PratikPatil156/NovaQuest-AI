@@ -12,6 +12,7 @@ from app.rag.ingestion import (
     calculate_chunk_ids,
     resolve_safe_data_path,
     sanitize_filename,
+    split_documents,
 )
 from app.rag.pgvector_store import _vector_literal
 from app.rag.retriever import (
@@ -308,3 +309,17 @@ def test_stream_rag_query_yields_tokens(monkeypatch):
     monkeypatch.setattr("app.rag.retriever.ChatGroq", DummyChatGroq)
     tokens = list(stream_rag_query("Does NovaQuest stream?"))
     assert tokens == ["NovaQuest ", "streams!"]
+
+
+def test_split_documents_packs_small_pages():
+    pages = [
+        Document(page_content=f"Slide {i} concise summary text.", metadata={"source": "deck.pdf", "page": i})
+        for i in range(6)
+    ]
+    other = Document(page_content="Separate file note.", metadata={"source": "other.md", "page": 0})
+    chunks = split_documents(pages + [other])
+    assert len(chunks) == 2
+    assert chunks[0].metadata["source"] == "deck.pdf"
+    assert chunks[0].metadata["page"] == 0
+    assert "Slide 5 concise summary text." in chunks[0].page_content
+    assert chunks[1].metadata["source"] == "other.md"

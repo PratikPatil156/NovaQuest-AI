@@ -55,9 +55,11 @@ class GeminiRestEmbeddings(Embeddings):
             if resp.status_code == 200:
                 return resp.json()
 
-            last_err = f"Gemini embedding API error ({resp.status_code}): {resp.text[:300]}"
+            last_err = f"Gemini embedding API error ({resp.status_code}): {resp.text[:400]}"
+            print(last_err)
             if resp.status_code in {429, 503, 504} and attempt < 2:
-                time.sleep(2.0 * (attempt + 1))
+                delay = (5.0 if resp.status_code == 429 else 2.0) * (attempt + 1)
+                time.sleep(delay)
                 continue
             raise RuntimeError(last_err)
 

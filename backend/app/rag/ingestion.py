@@ -101,15 +101,44 @@ def load_documents(data_path: str = DATA_PATH) -> list[Document]:
     return documents
 
 
+def _pack_small_pages(documents: list[Document], max_chars: int = 950) -> list[Document]:
+    """Pack consecutive short pages from the same source so sparse/slide PDFs don't waste embedding quota."""
+    packed: list[Document] = []
+    current_text = ""
+    current_meta: dict | None = None
+
+    for doc in documents:
+        text = (doc.page_content or "").strip()
+        if not text:
+            continue
+        meta = dict(doc.metadata or {})
+        if (
+            current_meta is not None
+            and meta.get("source") == current_meta.get("source")
+            and len(current_text) + len(text) + 2 <= max_chars
+        ):
+            current_text = f"{current_text}\n\n{text}"
+        else:
+            if current_meta is not None:
+                packed.append(Document(page_content=current_text, metadata=current_meta))
+            current_text = text
+            current_meta = meta
+
+    if current_meta is not None:
+        packed.append(Document(page_content=current_text, metadata=current_meta))
+    return packed
+
+
 def split_documents(documents: list[Document]) -> list[Document]:
-    """Split documents into overlapping chunks for RAG indexing."""
+    """Pack sparse consecutive pages and split documents into overlapping chunks for RAG indexing."""
+    packed_docs = _pack_small_pages(documents, max_chars=950)
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=150,
         length_function=len,
         is_separator_regex=False,
     )
-    return text_splitter.split_documents(documents)
+    return text_splitter.split_documents(packed_docs)
 
 
 def calculate_chunk_ids(chunks: list[Document]) -> list[Document]:

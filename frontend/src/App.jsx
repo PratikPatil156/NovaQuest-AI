@@ -5,6 +5,7 @@ import { apiUrl } from './services/apiClient';
 const Sidebar = lazy(() => import('./components/sidebar/Sidebar'));
 const ChatWindow = lazy(() => import('./components/chat/ChatWindow'));
 const AuthPage = lazy(() => import('./components/auth/AuthPage'));
+const LandingPage = lazy(() => import('./components/landing/LandingPage'));
 
 function FullScreenLoader() {
   return (
@@ -48,6 +49,12 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [authView, setAuthView] = useState(() => {
+    const path = window.location.pathname.toLowerCase();
+    if (path === '/signin' || path === '/login') return 'signin';
+    if (path === '/signup' || path === '/register') return 'signup';
+    return null;
+  });
   const pendingDeletesRef = useRef(new Set());
   const statsEpochRef = useRef(0);
 
@@ -57,6 +64,7 @@ export default function App() {
     statsEpochRef.current += 1;
     handleAuthSuccess(accessToken, authUser);
     setMessages(loadSavedMessages(authUser?.id));
+    setAuthView(null);
   }, [handleAuthSuccess]);
 
   const onLogout = useCallback(() => {
@@ -67,6 +75,7 @@ export default function App() {
     setStats(EMPTY_STATS);
     setIsConnecting(true);
     setIsSidebarOpen(false);
+    setAuthView('signin');
   }, [logout]);
 
   useEffect(() => {
@@ -420,9 +429,24 @@ export default function App() {
   }
 
   if (!token || !user) {
+    if (!authView) {
+      return (
+        <Suspense fallback={<FullScreenLoader />}>
+          <LandingPage
+            onSignIn={() => setAuthView('signin')}
+            onGetStarted={() => setAuthView('signup')}
+          />
+        </Suspense>
+      );
+    }
     return (
       <Suspense fallback={<FullScreenLoader />}>
-        <AuthPage onAuthSuccess={onAuth} />
+        <AuthPage
+          key={authView}
+          initialMode={authView}
+          onAuthSuccess={onAuth}
+          onBackToHome={() => setAuthView(null)}
+        />
       </Suspense>
     );
   }

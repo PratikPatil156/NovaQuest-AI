@@ -2,8 +2,8 @@ import { useState, useEffect } from 'react';
 import { authApi, warmUpBackend } from '../../services/apiClient';
 import PasswordField from './PasswordField';
 
-export default function AuthPage({ onAuthSuccess }) {
-  const [mode, setMode] = useState('signin'); // 'signin' | 'signup' | 'forgot'
+export default function AuthPage({ onAuthSuccess, initialMode = 'signin', onBackToHome }) {
+  const [mode, setMode] = useState(initialMode); // 'signin' | 'signup' | 'forgot'
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -136,7 +136,14 @@ export default function AuthPage({ onAuthSuccess }) {
   return (
     <div className="auth-layout">
       <section className="auth-hero-panel">
-        <div className="auth-brand">
+        <div
+          className="auth-brand"
+          onClick={onBackToHome}
+          role={onBackToHome ? 'button' : undefined}
+          tabIndex={onBackToHome ? 0 : undefined}
+          onKeyDown={onBackToHome ? (e) => { if (e.key === 'Enter' || e.key === ' ') onBackToHome(); } : undefined}
+          style={onBackToHome ? { cursor: 'pointer' } : undefined}
+        >
           <span className="auth-brand-white">NovaQuest</span>{' '}
           <span className="auth-brand-accent">AI</span>
         </div>

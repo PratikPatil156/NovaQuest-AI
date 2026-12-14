@@ -75,7 +75,8 @@ def _build_chunk_rows(
         filename = str(raw_source).replace("\\", "/").split("/")[-1]
         page = int(meta.get("page", 0) or 0)
         chunk_id = f"{workspace_id}:{filename}:{page}:{meta.get('id', '').split(':')[-1]}"
-        rows.append((chunk_id, workspace_id, filename, page, chunk.page_content, _vector_literal(vec)))
+        clean_content = (chunk.page_content or "").replace("\x00", "")
+        rows.append((chunk_id, workspace_id, filename, page, clean_content, _vector_literal(vec)))
     return rows
 
 

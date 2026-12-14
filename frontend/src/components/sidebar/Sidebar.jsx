@@ -8,6 +8,7 @@ function Sidebar({
   onDeleteDoc,
   onResetDb,
   isUploading,
+  uploadLabel,
   isResetting,
   isConnecting,
   isOpen,
@@ -152,7 +153,7 @@ function Sidebar({
           disabled={isUploading}
           title="Upload PDF, TXT, or MD files (click or drag & drop)"
         >
-          {isUploading ? 'Ingesting files...' : '+ Upload files'}
+          {isUploading ? (uploadLabel || 'Ingesting files...') : '+ Upload files'}
         </button>
 
         <div className="doc-manager-section">

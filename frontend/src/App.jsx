@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { useAuth } from './hooks/useAuth';
+import { apiUrl } from './services/apiClient';
 
 const Sidebar = lazy(() => import('./components/sidebar/Sidebar'));
 const ChatWindow = lazy(() => import('./components/chat/ChatWindow'));
@@ -42,6 +43,7 @@ export default function App() {
   const [stats, setStats] = useState(EMPTY_STATS);
   const [messages, setMessages] = useState(() => loadSavedMessages(user?.id));
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadLabel, setUploadLabel] = useState('');
   const [isResetting, setIsResetting] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
@@ -113,40 +115,77 @@ export default function App() {
   const handleUpload = async (files) => {
     if (files.length === 0) return;
     setIsUploading(true);
+    setUploadLabel('Preparing upload...');
     const formData = new FormData();
     for (let i = 0; i < files.length; i++) {
       formData.append('files', files[i]);
     }
 
     try {
-      const response = await authFetch('/api/upload', { method: 'POST', body: formData });
-      if (response.ok) {
-        const result = await response.json();
+      const result = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', apiUrl('/api/upload'));
+        if (token) {
+          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+        }
+        xhr.timeout = 180000;
+
+        xhr.upload.onprogress = (event) => {
+          if (!event.lengthComputable) return;
+          const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+          setUploadLabel(pct < 100 ? `Uploading ${pct}%...` : 'Indexing document...');
+        };
+
+        xhr.upload.onload = () => {
+          setUploadLabel('Indexing document...');
+        };
+
+        xhr.onload = () => {
+          let parsed;
+          try {
+            parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+          } catch {
+            parsed = null;
+          }
+          resolve({ status: xhr.status, data: parsed });
+        };
+
+        xhr.onerror = () => reject(new Error('Network error uploading files. Ensure the backend service is running.'));
+        xhr.ontimeout = () => reject(new Error('Upload timed out. Try a smaller file or wait a moment for the server.'));
+        xhr.send(formData);
+      });
+
+      if (result.status === 401) {
+        onLogout();
+        return;
+      }
+
+      if (result.status >= 200 && result.status < 300 && result.data) {
         setStats((prev) => ({
           ...prev,
           connected: true,
-          chunk_count: result.chunk_count,
-          documents: result.documents,
+          chunk_count: result.data.chunk_count,
+          documents: result.data.documents,
         }));
-        if (result.summary?.failed_count > 0) {
-          const failedDetails = (result.details || [])
+        if (result.data.summary?.failed_count > 0) {
+          const failedDetails = (result.data.details || [])
             .filter((d) => d.status === 'failed')
             .map((d) => `${d.filename}: ${d.error}`)
             .join('\n');
           alert(`Some files failed to ingest:\n${failedDetails}`);
         }
-      } else if (response.status !== 401) {
-        const errorData = await response.json().catch(() => ({}));
-        const fallbackMsg = response.status >= 502
+      } else {
+        const fallbackMsg = result.status >= 502
           ? 'Backend server timed out or is waking up. Please wait a few seconds and retry.'
-          : `Server error (${response.status})`;
-        alert(`Ingestion failed: ${errorData.detail || fallbackMsg}`);
+          : `Server error (${result.status})`;
+        alert(`Ingestion failed: ${result.data?.detail || fallbackMsg}`);
       }
     } catch (error) {
       console.error('Error uploading files:', error);
-      alert('Network error uploading files. Ensure the backend service is running.');
+      alert(error.message || 'Network error uploading files. Ensure the backend service is running.');
     } finally {
       setIsUploading(false);
+      setUploadLabel('');
     }
   };
 
@@ -346,6 +385,7 @@ export default function App() {
           onDeleteDoc={handleDeleteDoc}
           onResetDb={handleResetDb}
           isUploading={isUploading}
+          uploadLabel={uploadLabel}
           isResetting={isResetting}
           isConnecting={isConnecting}
           isOpen={isSidebarOpen}

@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from typing import List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -150,7 +151,9 @@ def _ingest_saved_file_sync(
     workspace_id: str,
     user_chroma_path: str,
 ) -> dict:
+    t0 = time.monotonic()
     loaded = load_single_document(file_path)
+    t_load = time.monotonic() - t0
     if not loaded:
         return {
             "status": "failed",
@@ -162,6 +165,7 @@ def _ingest_saved_file_sync(
         }
 
     chunks = split_documents(loaded)
+    t_split = time.monotonic() - t0 - t_load
     if not chunks:
         return {
             "status": "failed",
@@ -172,11 +176,17 @@ def _ingest_saved_file_sync(
             },
         }
 
+    t_idx_start = time.monotonic()
     if use_postgres:
         was_updated = pg_replace_document_chunks(filename, chunks, workspace_id)
     else:
         was_updated = delete_document_chunks(filename, chroma_path=user_chroma_path) > 0
         add_to_chroma(chunks, chroma_path=user_chroma_path)
+    t_idx = time.monotonic() - t_idx_start
+    print(
+        f"[upload] {filename}: pages={len(loaded)} chunks={len(chunks)} "
+        f"load={t_load:.2f}s split={t_split:.2f}s index={t_idx:.2f}s"
+    )
 
     return {
         "status": "success",

@@ -69,7 +69,7 @@ class GeminiRestEmbeddings(Embeddings):
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:batchEmbedContents"
         all_vectors: list[list[float]] = []
-        batch_size = 25
+        batch_size = 50
 
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]

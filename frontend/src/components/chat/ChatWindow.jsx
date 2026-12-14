@@ -14,7 +14,7 @@ const MARKDOWN_COMPONENTS = {
 
 const MessageBubble = memo(function MessageBubble({ msg, index, onDeleteMessage }) {
   return (
-    <div className={`message-row ${msg.role}`}>
+    <div className={`message-row ${msg.role} ${msg.isStreaming ? 'is-streaming' : ''}`}>
       <div className="avatar">
         {msg.role === 'user' ? '👨‍💻' : '🤖'}
       </div>
@@ -25,6 +25,7 @@ const MessageBubble = memo(function MessageBubble({ msg, index, onDeleteMessage 
         >
           {msg.content}
         </ReactMarkdown>
+        {msg.isStreaming && <span className="streaming-cursor" aria-hidden="true" />}
       </div>
       {onDeleteMessage && msg.role === 'user' && (
         <button
@@ -56,24 +57,30 @@ export default function ChatWindow({
   const [input, setInput] = useState('');
   const scrollRef = useRef(null);
   const prevMessageCountRef = useRef(0);
+  const lastMsg = messages[messages.length - 1];
+  const isStreaming = Boolean(lastMsg?.isStreaming);
+  const isBusy = isLoading || isStreaming;
 
-  // Auto-scroll to bottom only on initial load, new messages, or when loading starts
+  // Auto-scroll on new messages, loading start, or streamed token updates near bottom
   useEffect(() => {
     const addedMessages = messages.length > prevMessageCountRef.current;
     prevMessageCountRef.current = messages.length;
+    const el = scrollRef.current;
+    if (!el) return;
 
-    if ((addedMessages || isLoading) && scrollRef.current) {
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (addedMessages || isLoading || (isStreaming && isNearBottom)) {
       requestAnimationFrame(() => {
         if (scrollRef.current) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }
       });
     }
-  }, [messages, isLoading]);
+  }, [messages, isLoading, isStreaming]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!input.trim() || isLoading) return;
+    if (!input.trim() || isBusy) return;
     onSend(input.trim());
     setInput('');
   };
@@ -208,12 +215,12 @@ export default function ChatWindow({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder={hasDocs ? 'Ask NovaQuest Core...' : 'Upload documents in the control panel to query...'}
-              disabled={!hasDocs || isLoading}
+              disabled={!hasDocs || isBusy}
             />
             <button
               type="submit"
               className="send-btn"
-              disabled={!input.trim() || !hasDocs || isLoading}
+              disabled={!input.trim() || !hasDocs || isBusy}
             >
               <svg viewBox="0 0 24 24">
                 <path fill="currentColor" d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />

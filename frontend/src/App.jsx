@@ -30,7 +30,8 @@ const loadSavedMessages = (userId) => {
   try {
     const saved = localStorage.getItem(getChatHistoryKey(userId));
     const parsed = saved ? JSON.parse(saved) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((msg) => ({ ...msg, isStreaming: false }));
   } catch {
     return [];
   }
@@ -71,6 +72,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user?.id) return;
+    if (messages.some((msg) => msg.isStreaming)) return;
     try {
       localStorage.setItem(getChatHistoryKey(user.id), JSON.stringify(messages));
     } catch (error) {
@@ -198,19 +200,89 @@ export default function App() {
   }, []);
 
   const handleSend = async (queryText) => {
+    const assistantMsgId = createMessageId();
     setMessages((prev) => [...prev, { id: createMessageId(), role: 'user', content: queryText }]);
     setIsLoading(true);
 
+    let assistantAdded = false;
+    const appendAssistantToken = (chunkText) => {
+      if (!chunkText) return;
+      if (!assistantAdded) {
+        assistantAdded = true;
+        setIsLoading(false);
+        setMessages((prev) => [
+          ...prev,
+          { id: assistantMsgId, role: 'assistant', content: chunkText, isStreaming: true },
+        ]);
+        return;
+      }
+      setMessages((prev) =>
+        prev.map((msg) =>
+          msg.id === assistantMsgId ? { ...msg, content: `${msg.content}${chunkText}` } : msg
+        )
+      );
+    };
+
+    const finalizeAssistant = () => {
+      if (!assistantAdded) return;
+      setMessages((prev) =>
+        prev.map((msg) => (msg.id === assistantMsgId ? { ...msg, isStreaming: false } : msg))
+      );
+    };
+
     try {
-      const response = await authFetch('/api/query', {
+      const response = await authFetch('/api/query/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: queryText }),
       });
 
       if (response.ok) {
-        const result = await response.json();
-        setMessages((prev) => [...prev, { id: createMessageId(), role: 'assistant', content: result.answer }]);
+        const contentType = response.headers.get('content-type') || '';
+        if (response.body && contentType.includes('text/event-stream')) {
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+            const events = buffer.split('\n\n');
+            buffer = events.pop() || '';
+
+            for (const eventBlock of events) {
+              for (const line of eventBlock.split('\n')) {
+                if (!line.startsWith('data:')) continue;
+                const jsonStr = line.slice(5).trim();
+                if (!jsonStr) continue;
+                try {
+                  const payload = JSON.parse(jsonStr);
+                  if (payload.token) {
+                    appendAssistantToken(payload.token);
+                  } else if (payload.error) {
+                    appendAssistantToken(`\n\n❌ **Core Connection Fault:** ${payload.error}`);
+                  }
+                } catch {
+                  // Ignore malformed SSE payload fragments
+                }
+              }
+            }
+          }
+
+          if (!assistantAdded) {
+            setMessages((prev) => [
+              ...prev,
+              { id: assistantMsgId, role: 'assistant', content: '🔍 **No Results:** Empty response from engine.' },
+            ]);
+          } else {
+            finalizeAssistant();
+          }
+        } else {
+          const result = await response.json();
+          setMessages((prev) => [...prev, { id: assistantMsgId, role: 'assistant', content: result.answer }]);
+        }
       } else if (response.status !== 401) {
         let errDetail = 'The retrieval synthesis system encountered an internal execution exception.';
         try {
@@ -221,19 +293,23 @@ export default function App() {
         }
         setMessages((prev) => [
           ...prev,
-          { id: createMessageId(), role: 'assistant', content: `❌ **Core Connection Fault:** ${errDetail}` },
+          { id: assistantMsgId, role: 'assistant', content: `❌ **Core Connection Fault:** ${errDetail}` },
         ]);
       }
     } catch (error) {
       console.error('Error querying engine:', error);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: createMessageId(),
-          role: 'assistant',
-          content: '❌ **Network Connection Fault:** Could not reach the backend service.',
-        },
-      ]);
+      if (assistantAdded) {
+        finalizeAssistant();
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            role: 'assistant',
+            content: '❌ **Network Connection Fault:** Could not reach the backend service.',
+          },
+        ]);
+      }
     } finally {
       setIsLoading(false);
     }

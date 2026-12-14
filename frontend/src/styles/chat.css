@@ -382,6 +382,21 @@
 .typing-dot:nth-child(1) { animation-delay: -0.32s; }
 .typing-dot:nth-child(2) { animation-delay: -0.16s; }
 
+.streaming-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: var(--accent-cyan);
+  animation: stream-caret 0.85s steps(2, start) infinite;
+}
+
+@keyframes stream-caret {
+  to { opacity: 0; }
+}
+
 .input-area {
   padding: 24px 40px 32px 40px;
   background: linear-gradient(0deg, var(--bg-primary) 60%, transparent 100%);

@@ -237,22 +237,23 @@ def _retrieve_relevant_chunks(
     return hybrid_retrieve(db, query_text, k=k, max_distance=max_distance), False
 
 
-@traceable(run_type="chain", name="NovaQuestRAG")
-def execute_rag_query(
+def _prepare_rag_prompt(
     query_text: str,
     k: int = 10,
     max_distance: float = MAX_DISTANCE,
     chroma_path: str = CHROMA_PATH,
     workspace_id: str = "guest",
-) -> dict:
-    """Execute hybrid retrieval and synthesize a grounded answer via Groq."""
+) -> tuple[str | None, str | None, list[tuple[Document, float]], str]:
+    """Retrieve relevant chunks and build prompt. Returns (prompt, fallback_answer, results, groq_key)."""
     configure_langsmith()
-    groq_key = os.getenv("GROQ_API_KEY")
+    groq_key = os.getenv("GROQ_API_KEY") or ""
     if not groq_key or groq_key == "your_groq_api_key_here":
-        return {
-            "answer": "❌ **API Key Error:** GROQ_API_KEY environment variable is not set or is still a placeholder. Please add your key to the `.env` file to enable the AI engine.",
-            "sources": [],
-        }
+        return (
+            None,
+            "❌ **API Key Error:** GROQ_API_KEY environment variable is not set or is still a placeholder. Please add your key to the `.env` file to enable the AI engine.",
+            [],
+            "",
+        )
 
     relevant_results, is_empty = _retrieve_relevant_chunks(
         query_text=query_text,
@@ -262,15 +263,19 @@ def execute_rag_query(
         workspace_id=workspace_id,
     )
     if is_empty:
-        return {
-            "answer": "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
-            "sources": [],
-        }
+        return (
+            None,
+            "⚠️ **Database Empty:** No documents have been indexed yet. Please upload files in the sidebar to populate the knowledge base.",
+            [],
+            groq_key,
+        )
     if not relevant_results:
-        return {
-            "answer": "🔍 **No Results:** I couldn't find any relevant document snippets matching your query.",
-            "sources": [],
-        }
+        return (
+            None,
+            "🔍 **No Results:** I couldn't find any relevant document snippets matching your query.",
+            [],
+            groq_key,
+        )
 
     context_blocks = []
     for doc, _ in relevant_results:
@@ -282,6 +287,28 @@ def execute_rag_query(
     prompt = ChatPromptTemplate.from_template(PROMPT_TEMPLATE).format(
         context=context_text, question=query_text
     )
+    return prompt, None, relevant_results, groq_key
+
+
+@traceable(run_type="chain", name="NovaQuestRAG")
+def execute_rag_query(
+    query_text: str,
+    k: int = 10,
+    max_distance: float = MAX_DISTANCE,
+    chroma_path: str = CHROMA_PATH,
+    workspace_id: str = "guest",
+) -> dict:
+    """Execute hybrid retrieval and synthesize a grounded answer via Groq."""
+    prompt, fallback_answer, relevant_results, groq_key = _prepare_rag_prompt(
+        query_text=query_text,
+        k=k,
+        max_distance=max_distance,
+        chroma_path=chroma_path,
+        workspace_id=workspace_id,
+    )
+    if fallback_answer is not None or prompt is None:
+        return {"answer": fallback_answer or "", "sources": []}
+
     model = ChatGroq(model=GROQ_MODEL_NAME, groq_api_key=groq_key, temperature=0.2)
     response = model.invoke(prompt)
 
@@ -289,6 +316,34 @@ def execute_rag_query(
         "answer": response.content,
         "sources": extract_sources(relevant_results),
     }
+
+
+@traceable(run_type="chain", name="NovaQuestRAGStream")
+def stream_rag_query(
+    query_text: str,
+    k: int = 10,
+    max_distance: float = MAX_DISTANCE,
+    chroma_path: str = CHROMA_PATH,
+    workspace_id: str = "guest",
+):
+    """Stream grounded answer tokens progressively from Groq after hybrid retrieval."""
+    prompt, fallback_answer, _, groq_key = _prepare_rag_prompt(
+        query_text=query_text,
+        k=k,
+        max_distance=max_distance,
+        chroma_path=chroma_path,
+        workspace_id=workspace_id,
+    )
+    if fallback_answer is not None or prompt is None:
+        if fallback_answer:
+            yield fallback_answer
+        return
+
+    model = ChatGroq(model=GROQ_MODEL_NAME, groq_api_key=groq_key, temperature=0.2, streaming=True)
+    for chunk in model.stream(prompt):
+        content = getattr(chunk, "content", None)
+        if content:
+            yield str(content)
 
 
 def query_rag(query_text: str) -> str:

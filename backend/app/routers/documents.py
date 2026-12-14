@@ -1,9 +1,11 @@
+import json
 import os
 import shutil
 import tempfile
 from typing import List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import StreamingResponse
 
 from app.core.config import (
     ALLOWED_EXTENSIONS,
@@ -26,7 +28,7 @@ from app.rag.pgvector_store import (
     pg_get_stats,
     pg_reset_workspace,
 )
-from app.rag.retriever import execute_rag_query
+from app.rag.retriever import execute_rag_query, stream_rag_query
 from app.schemas.rag import QueryRequest, QueryResponse
 from app.services.auth_service import get_current_user
 
@@ -276,6 +278,45 @@ async def query_endpoint(
     except Exception as e:
         print(f"Query execution error: {e}")
         raise HTTPException(status_code=500, detail="Failed to execute retrieval query.")
+
+
+@router.post("/query/stream")
+def query_stream_endpoint(
+    payload: QueryRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Stream synthesized RAG response tokens over Server-Sent Events."""
+    query_text = payload.query.strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="Query text cannot be empty.")
+
+    user_chroma_path = "" if is_postgres_enabled() else get_user_workspace(current_user)[1]
+    workspace_id = current_user["id"]
+
+    def event_generator():
+        try:
+            for token in stream_rag_query(
+                query_text,
+                k=10,
+                chroma_path=user_chroma_path,
+                workspace_id=workspace_id,
+            ):
+                yield f"data: {json.dumps({'token': token})}\n\n"
+        except Exception as e:
+            print(f"Streaming query error: {e}")
+            yield f"data: {json.dumps({'error': 'Failed to execute retrieval query.'})}\n\n"
+        finally:
+            yield f"data: {json.dumps({'done': True})}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.delete("/documents/{filename}")

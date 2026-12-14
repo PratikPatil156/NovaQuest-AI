@@ -14,7 +14,12 @@ from app.rag.ingestion import (
     sanitize_filename,
 )
 from app.rag.pgvector_store import _vector_literal
-from app.rag.retriever import bm25_rank_documents, extract_sources, tokenize_for_bm25
+from app.rag.retriever import (
+    bm25_rank_documents,
+    extract_sources,
+    stream_rag_query,
+    tokenize_for_bm25,
+)
 from app.services.auth_service import (
     authenticate_user,
     create_access_token,
@@ -268,3 +273,38 @@ def test_gemini_embedding_provider_selection_and_rest_client(monkeypatch):
     assert pytest.approx(q_vec, rel=1e-6) == [0.6, 0.8]
     assert calls[1][2]["outputDimensionality"] == 384
     assert calls[1][2]["taskType"] == "RETRIEVAL_QUERY"
+
+
+def test_stream_rag_query_yields_tokens(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    missing_key_chunks = list(stream_rag_query("What is NovaQuest?"))
+    assert len(missing_key_chunks) == 1
+    assert "GROQ_API_KEY" in missing_key_chunks[0]
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
+    monkeypatch.setattr(
+        "app.rag.retriever._retrieve_relevant_chunks",
+        lambda **kwargs: (
+            [(Document(page_content="NovaQuest AI supports streaming.", metadata={"source": "notes.md", "page": 0}), 0.2)],
+            False,
+        ),
+    )
+
+    class DummyChunk:
+        def __init__(self, content):
+            self.content = content
+
+    class DummyChatGroq:
+        def __init__(self, **kwargs):
+            self.streaming = kwargs.get("streaming")
+
+        def stream(self, prompt):
+            assert self.streaming is True
+            assert "NovaQuest AI supports streaming." in prompt
+            yield DummyChunk("NovaQuest ")
+            yield DummyChunk("")
+            yield DummyChunk("streams!")
+
+    monkeypatch.setattr("app.rag.retriever.ChatGroq", DummyChatGroq)
+    tokens = list(stream_rag_query("Does NovaQuest stream?"))
+    assert tokens == ["NovaQuest ", "streams!"]

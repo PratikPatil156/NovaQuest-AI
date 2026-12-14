@@ -25,7 +25,7 @@ from app.rag.ingestion import (
     split_documents,
 )
 from app.rag.pgvector_store import (
-    pg_delete_document,
+    pg_delete_document_and_get_stats,
     pg_get_stats,
     pg_replace_document_chunks,
     pg_reset_workspace,
@@ -386,9 +386,11 @@ async def delete_document(
             raise HTTPException(status_code=400, detail=str(path_err))
 
         try:
-            if pg_delete_document(safe_filename, workspace_id) == 0:
+            deleted, chunk_count, updated_docs = await run_in_threadpool(
+                pg_delete_document_and_get_stats, safe_filename, workspace_id
+            )
+            if deleted == 0:
                 raise HTTPException(status_code=404, detail=f"Document '{safe_filename}' not found.")
-            chunk_count, updated_docs = pg_get_stats(workspace_id)
             return {
                 "status": "success",
                 "message": f"Successfully deleted '{safe_filename}' from system databases.",

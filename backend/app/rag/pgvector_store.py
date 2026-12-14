@@ -37,6 +37,9 @@ def init_pgvector_store(force: bool = False) -> None:
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_rag_chunks_workspace ON rag_chunks (workspace_id)")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_rag_chunks_workspace_source ON rag_chunks (workspace_id, LOWER(source))"
+            )
         conn.commit()
     _initialized_db_urls.add(db_url)
 
@@ -155,6 +158,31 @@ def pg_delete_document(filename: str, workspace_id: str) -> int:
             deleted = cur.rowcount or 0
         conn.commit()
     return deleted
+
+
+def pg_delete_document_and_get_stats(filename: str, workspace_id: str) -> tuple[int, int, list[str]]:
+    """Delete a document and return (deleted_rows, chunk_count, docs) using one Neon connection."""
+    import psycopg
+
+    init_pgvector_store()
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM rag_chunks WHERE workspace_id = %s AND LOWER(source) = LOWER(%s)",
+                (workspace_id, filename),
+            )
+            deleted = cur.rowcount or 0
+            cur.execute(
+                "SELECT COUNT(*), ARRAY_AGG(DISTINCT source) FROM rag_chunks WHERE workspace_id = %s",
+                (workspace_id,),
+            )
+            row = cur.fetchone()
+        conn.commit()
+
+    count = int(row[0] or 0) if row else 0
+    raw_sources = row[1] if row and row[1] else []
+    docs = sorted({str(s).replace("\\", "/").split("/")[-1] for s in raw_sources if s})
+    return deleted, count, docs
 
 
 def pg_reset_workspace(workspace_id: str) -> None:

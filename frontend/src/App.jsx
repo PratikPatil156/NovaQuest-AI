@@ -190,6 +190,16 @@ export default function App() {
   };
 
   const handleDeleteDoc = async (filename) => {
+    const previousDocs = stats.documents || [];
+    const previousChunkCount = stats.chunk_count;
+    const optimisticDocs = previousDocs.filter((doc) => doc !== filename);
+
+    setStats((prev) => ({
+      ...prev,
+      documents: (prev.documents || []).filter((doc) => doc !== filename),
+      chunk_count: optimisticDocs.length === 0 ? 0 : prev.chunk_count,
+    }));
+
     try {
       const response = await authFetch(`/api/documents/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
@@ -203,10 +213,21 @@ export default function App() {
           documents: result.documents,
         }));
       } else if (response.status !== 401) {
+        setStats((prev) => ({
+          ...prev,
+          documents: previousDocs,
+          chunk_count: previousChunkCount,
+        }));
         alert('Could not delete document.');
       }
     } catch (error) {
       console.error('Error deleting document:', error);
+      setStats((prev) => ({
+        ...prev,
+        documents: previousDocs,
+        chunk_count: previousChunkCount,
+      }));
+      alert('Network error deleting document.');
     }
   };
 

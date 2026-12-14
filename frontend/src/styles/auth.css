@@ -82,24 +82,29 @@
 .auth-back-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  margin-bottom: 18px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.03);
+  gap: 8px;
+  padding: 0;
+  margin-bottom: 22px;
+  border: none;
+  background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-sans);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 500;
   cursor: pointer;
-  transition: color 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+  transition: color 0.18s ease, transform 0.18s ease;
 }
 
 .auth-back-btn:hover:not(:disabled) {
-  color: #14f1a2;
-  border-color: rgba(20, 241, 162, 0.35);
-  background: rgba(20, 241, 162, 0.06);
+  color: #f8fafc;
+}
+
+.auth-back-btn:hover:not(:disabled) svg {
+  transform: translateX(-2px);
+}
+
+.auth-back-btn svg {
+  transition: transform 0.18s ease;
 }
 
 .auth-back-btn:disabled {

@@ -8,6 +8,7 @@ langchain-huggingface
 langsmith
 huggingface_hub
 pypdf
+pypdfium2
 psycopg[binary]
 
 # FastAPI Web Server

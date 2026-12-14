@@ -12,6 +12,7 @@ langsmith
 sentence-transformers
 chromadb
 pypdf
+pypdfium2
 psycopg[binary]
 
 # FastAPI Web Server

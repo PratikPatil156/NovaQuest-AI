@@ -33,11 +33,42 @@ def resolve_safe_data_path(filename: str, base_dir: str = DATA_PATH) -> tuple[st
     return safe_name, target_abs
 
 
+def _load_pdf_fast(file_path: str) -> list[Document]:
+    """Extract PDF pages quickly using C-backed pypdfium2, falling back to PyPDFLoader."""
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(file_path)
+        docs: list[Document] = []
+        try:
+            for page_idx in range(len(pdf)):
+                page = pdf[page_idx]
+                textpage = page.get_textpage()
+                try:
+                    text = textpage.get_text_bounded() or ""
+                finally:
+                    textpage.close()
+                    page.close()
+                if text.strip():
+                    docs.append(
+                        Document(
+                            page_content=text,
+                            metadata={"source": file_path, "page": page_idx},
+                        )
+                    )
+        finally:
+            pdf.close()
+        return docs
+    except Exception as fast_err:
+        print(f"pypdfium2 fallback to PyPDFLoader for {file_path}: {fast_err}")
+        return PyPDFLoader(file_path).load()
+
+
 def load_single_document(file_path: str) -> list[Document]:
     """Load a single PDF, TXT, or MD document with multi-encoding fallback."""
     if file_path.lower().endswith(".pdf"):
         try:
-            return PyPDFLoader(file_path).load()
+            return _load_pdf_fast(file_path)
         except Exception as e:
             print(f"Error loading PDF {file_path}: {e}")
             return []

@@ -4,19 +4,23 @@ from app.core.config import get_database_url
 from app.rag.embeddings import get_embedding_function
 from app.rag.ingestion import calculate_chunk_ids
 
+_initialized_db_urls: set[str] = set()
+
 
 def _vector_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{float(x):.8f}" for x in vec) + "]"
 
 
-def init_pgvector_store() -> None:
-    """Ensure pgvector extension and rag_chunks table exist in Neon PostgreSQL."""
+def init_pgvector_store(force: bool = False) -> None:
+    """Ensure pgvector extension and rag_chunks table exist in Neon PostgreSQL (once per DB URL)."""
     db_url = get_database_url()
     if not db_url:
         return
+    if not force and db_url in _initialized_db_urls:
+        return
     import psycopg
 
-    with psycopg.connect(db_url) as conn:
+    with psycopg.connect(db_url, connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
             cur.execute(
@@ -34,6 +38,7 @@ def init_pgvector_store() -> None:
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_rag_chunks_workspace ON rag_chunks (workspace_id)")
         conn.commit()
+    _initialized_db_urls.add(db_url)
 
 
 def pg_get_stats(workspace_id: str) -> tuple[int, list[str]]:
@@ -44,7 +49,7 @@ def pg_get_stats(workspace_id: str) -> tuple[int, list[str]]:
     import psycopg
 
     init_pgvector_store()
-    with psycopg.connect(db_url) as conn:
+    with psycopg.connect(db_url, connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT COUNT(*), ARRAY_AGG(DISTINCT source) FROM rag_chunks WHERE workspace_id = %s",
@@ -58,8 +63,24 @@ def pg_get_stats(workspace_id: str) -> tuple[int, list[str]]:
     return count, docs
 
 
+def _build_chunk_rows(
+    chunks: list[Document],
+    vectors: list[list[float]],
+    workspace_id: str,
+) -> list[tuple[str, str, str, int, str, str]]:
+    rows = []
+    for chunk, vec in zip(chunks, vectors):
+        meta = chunk.metadata or {}
+        raw_source = meta.get("source") or "Unknown"
+        filename = str(raw_source).replace("\\", "/").split("/")[-1]
+        page = int(meta.get("page", 0) or 0)
+        chunk_id = f"{workspace_id}:{filename}:{page}:{meta.get('id', '').split(':')[-1]}"
+        rows.append((chunk_id, workspace_id, filename, page, chunk.page_content, _vector_literal(vec)))
+    return rows
+
+
 def pg_add_chunks(chunks: list[Document], workspace_id: str) -> None:
-    """Embed and upsert document chunks into Neon pgvector for a specific workspace."""
+    """Embed and batch-upsert document chunks into Neon pgvector for a specific workspace."""
     if not chunks:
         return
     import psycopg
@@ -67,26 +88,56 @@ def pg_add_chunks(chunks: list[Document], workspace_id: str) -> None:
     init_pgvector_store()
     chunks_with_ids = calculate_chunk_ids(chunks)
     vectors = get_embedding_function().embed_documents([c.page_content for c in chunks_with_ids])
+    rows = _build_chunk_rows(chunks_with_ids, vectors, workspace_id)
 
-    with psycopg.connect(get_database_url()) as conn:
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
         with conn.cursor() as cur:
-            for chunk, vec in zip(chunks_with_ids, vectors):
-                meta = chunk.metadata or {}
-                raw_source = meta.get("source") or "Unknown"
-                filename = str(raw_source).replace("\\", "/").split("/")[-1]
-                page = int(meta.get("page", 0) or 0)
-                chunk_id = f"{workspace_id}:{filename}:{page}:{meta.get('id', '').split(':')[-1]}"
-                cur.execute(
-                    """
-                    INSERT INTO rag_chunks (id, workspace_id, source, page, content, embedding)
-                    VALUES (%s, %s, %s, %s, %s, %s::vector)
-                    ON CONFLICT (id) DO UPDATE SET
-                        content = EXCLUDED.content,
-                        embedding = EXCLUDED.embedding
-                    """,
-                    (chunk_id, workspace_id, filename, page, chunk.page_content, _vector_literal(vec)),
-                )
+            cur.executemany(
+                """
+                INSERT INTO rag_chunks (id, workspace_id, source, page, content, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s::vector)
+                ON CONFLICT (id) DO UPDATE SET
+                    content = EXCLUDED.content,
+                    embedding = EXCLUDED.embedding
+                """,
+                rows,
+            )
         conn.commit()
+
+
+def pg_replace_document_chunks(filename: str, chunks: list[Document], workspace_id: str) -> bool:
+    """Embed chunks first, then atomically replace old chunks for filename in one transaction.
+
+    Returns True if an existing document was replaced (updated), False if newly inserted.
+    """
+    if not chunks:
+        return False
+    import psycopg
+
+    init_pgvector_store()
+    chunks_with_ids = calculate_chunk_ids(chunks)
+    vectors = get_embedding_function().embed_documents([c.page_content for c in chunks_with_ids])
+    rows = _build_chunk_rows(chunks_with_ids, vectors, workspace_id)
+
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM rag_chunks WHERE workspace_id = %s AND LOWER(source) = LOWER(%s)",
+                (workspace_id, filename),
+            )
+            was_updated = (cur.rowcount or 0) > 0
+            cur.executemany(
+                """
+                INSERT INTO rag_chunks (id, workspace_id, source, page, content, embedding)
+                VALUES (%s, %s, %s, %s, %s, %s::vector)
+                ON CONFLICT (id) DO UPDATE SET
+                    content = EXCLUDED.content,
+                    embedding = EXCLUDED.embedding
+                """,
+                rows,
+            )
+        conn.commit()
+    return was_updated
 
 
 def pg_delete_document(filename: str, workspace_id: str) -> int:
@@ -94,7 +145,7 @@ def pg_delete_document(filename: str, workspace_id: str) -> int:
     import psycopg
 
     init_pgvector_store()
-    with psycopg.connect(get_database_url()) as conn:
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "DELETE FROM rag_chunks WHERE workspace_id = %s AND LOWER(source) = LOWER(%s)",
@@ -110,7 +161,7 @@ def pg_reset_workspace(workspace_id: str) -> None:
     import psycopg
 
     init_pgvector_store()
-    with psycopg.connect(get_database_url()) as conn:
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM rag_chunks WHERE workspace_id = %s", (workspace_id,))
         conn.commit()
@@ -124,7 +175,7 @@ def pg_similarity_search(query_text: str, workspace_id: str, k: int = 20) -> lis
     query_vec = get_embedding_function().embed_query(query_text)
     vec_str = _vector_literal(query_vec)
 
-    with psycopg.connect(get_database_url()) as conn:
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -149,7 +200,7 @@ def pg_fetch_all_chunks(workspace_id: str) -> tuple[list[str], list[dict]]:
     import psycopg
 
     init_pgvector_store()
-    with psycopg.connect(get_database_url()) as conn:
+    with psycopg.connect(get_database_url(), connect_timeout=15) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT source, page, content FROM rag_chunks WHERE workspace_id = %s",

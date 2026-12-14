@@ -5,6 +5,7 @@ import tempfile
 from typing import List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.core.config import (
@@ -23,9 +24,9 @@ from app.rag.ingestion import (
     split_documents,
 )
 from app.rag.pgvector_store import (
-    pg_add_chunks,
     pg_delete_document,
     pg_get_stats,
+    pg_replace_document_chunks,
     pg_reset_workspace,
 )
 from app.rag.retriever import execute_rag_query, stream_rag_query
@@ -137,6 +138,74 @@ async def get_stats(current_user: dict = Depends(get_current_user)):
     }
 
 
+def _save_upload_sync(upload_file: UploadFile, file_path: str) -> None:
+    with open(file_path, "wb") as f:
+        shutil.copyfileobj(upload_file.file, f)
+
+
+def _ingest_saved_file_sync(
+    filename: str,
+    file_path: str,
+    use_postgres: bool,
+    workspace_id: str,
+    user_chroma_path: str,
+) -> dict:
+    loaded = load_single_document(file_path)
+    if not loaded:
+        return {
+            "status": "failed",
+            "detail": {
+                "filename": filename,
+                "status": "failed",
+                "error": "Failed to read document contents. Possible corruption or invalid file format.",
+            },
+        }
+
+    chunks = split_documents(loaded)
+    if not chunks:
+        return {
+            "status": "failed",
+            "detail": {
+                "filename": filename,
+                "status": "failed",
+                "error": "Document could not be split into any valid text chunks.",
+            },
+        }
+
+    if use_postgres:
+        was_updated = pg_replace_document_chunks(filename, chunks, workspace_id)
+    else:
+        was_updated = delete_document_chunks(filename, chroma_path=user_chroma_path) > 0
+        add_to_chroma(chunks, chroma_path=user_chroma_path)
+
+    return {
+        "status": "success",
+        "detail": {
+            "filename": filename,
+            "status": "updated (upserted)" if was_updated else "inserted",
+            "chunks": len(chunks),
+        },
+    }
+
+
+def _format_ingestion_error(process_err: Exception) -> str:
+    err_text = str(process_err)
+    if "429" in err_text or "RESOURCE_EXHAUSTED" in err_text:
+        return "Embedding API rate limit (429) reached. Wait a few seconds and try again."
+    if "402" in err_text or "Payment Required" in err_text:
+        return (
+            "Embedding provider returned 402 Payment Required. "
+            "Configure free GEMINI_API_KEY in backend environment variables."
+        )
+    if "401" in err_text or "403" in err_text or "API_KEY_INVALID" in err_text:
+        return "Embedding API key is invalid or unauthorized. Check GEMINI_API_KEY."
+    if "timed out" in err_text.lower() or "timeout" in err_text.lower():
+        return "Embedding or database request timed out. Please try again."
+    if "GEMINI_API_KEY" in err_text:
+        return err_text
+    return "Processing error while indexing document."
+
+
 @router.post("/upload")
 async def upload_files(
     files: List[UploadFile] = File(...),
@@ -175,17 +244,9 @@ async def upload_files(
                 await file.close()
                 continue
 
-            deleted_chunks = (
-                pg_delete_document(filename, workspace_id)
-                if use_postgres
-                else delete_document_chunks(filename, chroma_path=user_chroma_path)
-            )
-            status_type = "updated (upserted)" if deleted_chunks > 0 else "inserted"
-
             try:
-                with open(file_path, "wb") as f:
-                    shutil.copyfileobj(file.file, f)
-                files_to_ingest.append((filename, file_path, status_type))
+                await run_in_threadpool(_save_upload_sync, file, file_path)
+                files_to_ingest.append((filename, file_path))
             except Exception as save_err:
                 print(f"Error saving file {filename}: {save_err}")
                 results_details.append({"filename": filename, "status": "failed", "error": "Failed to save uploaded file."})
@@ -193,53 +254,33 @@ async def upload_files(
             finally:
                 await file.close()
 
-        for filename, file_path, status_type in files_to_ingest:
+        for filename, file_path in files_to_ingest:
             try:
-                loaded = load_single_document(file_path)
-                if not loaded:
-                    results_details.append({
-                        "filename": filename,
-                        "status": "failed",
-                        "error": "Failed to read document contents. Possible corruption or invalid file format.",
-                    })
-                    failed_count += 1
-                    continue
-
-                chunks = split_documents(loaded)
-                if not chunks:
-                    results_details.append({
-                        "filename": filename,
-                        "status": "failed",
-                        "error": "Document could not be split into any valid text chunks.",
-                    })
-                    failed_count += 1
-                    continue
-
-                if use_postgres:
-                    pg_add_chunks(chunks, workspace_id)
+                outcome = await run_in_threadpool(
+                    _ingest_saved_file_sync,
+                    filename,
+                    file_path,
+                    use_postgres,
+                    workspace_id,
+                    user_chroma_path,
+                )
+                results_details.append(outcome["detail"])
+                if outcome["status"] == "success":
+                    success_count += 1
                 else:
-                    add_to_chroma(chunks, chroma_path=user_chroma_path)
-                results_details.append({"filename": filename, "status": status_type, "chunks": len(chunks)})
-                success_count += 1
+                    failed_count += 1
             except Exception as process_err:
                 print(f"Error processing document {filename}: {process_err}")
-                err_text = str(process_err)
-                if "402" in err_text or "Payment Required" in err_text:
-                    user_err = (
-                        "Embedding provider returned 402 Payment Required. "
-                        "Configure free GEMINI_API_KEY in backend environment variables."
-                    )
-                elif "401" in err_text or "403" in err_text or "API_KEY_INVALID" in err_text:
-                    user_err = "Embedding API key is invalid or unauthorized. Check GEMINI_API_KEY."
-                elif "GEMINI_API_KEY" in err_text:
-                    user_err = err_text
-                else:
-                    user_err = "Processing error while indexing document."
-                results_details.append({"filename": filename, "status": "failed", "error": user_err})
+                results_details.append({
+                    "filename": filename,
+                    "status": "failed",
+                    "error": _format_ingestion_error(process_err),
+                })
                 failed_count += 1
 
-        chunk_count, updated_docs = (
-            pg_get_stats(workspace_id) if use_postgres else get_db_stats_helper(chroma_path=user_chroma_path)
+        chunk_count, updated_docs = await run_in_threadpool(
+            pg_get_stats if use_postgres else get_db_stats_helper,
+            workspace_id if use_postgres else user_chroma_path,
         )
         return {
             "status": "completed",

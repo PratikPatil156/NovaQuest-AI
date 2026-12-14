@@ -1,5 +1,6 @@
 import math
 import os
+import time
 
 import requests
 from langchain_core.embeddings import Embeddings
@@ -26,7 +27,7 @@ class GeminiRestEmbeddings(Embeddings):
         api_key: str,
         model: str = DEFAULT_GEMINI_EMBEDDING_MODEL,
         dimension: int = EMBEDDING_DIMENSION,
-        timeout: int = 30,
+        timeout: int = 25,
     ):
         self.api_key = api_key
         self.model = model
@@ -39,13 +40,36 @@ class GeminiRestEmbeddings(Embeddings):
             "Content-Type": "application/json",
         }
 
+    def _post_with_retry(self, url: str, payload: dict) -> dict:
+        last_err = ""
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
+            except requests.RequestException as exc:
+                last_err = f"Gemini embedding request failed: {exc}"
+                if attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise RuntimeError(last_err) from exc
+
+            if resp.status_code == 200:
+                return resp.json()
+
+            last_err = f"Gemini embedding API error ({resp.status_code}): {resp.text[:300]}"
+            if resp.status_code in {429, 503, 504} and attempt < 2:
+                time.sleep(2.0 * (attempt + 1))
+                continue
+            raise RuntimeError(last_err)
+
+        raise RuntimeError(last_err)
+
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:batchEmbedContents"
         all_vectors: list[list[float]] = []
-        batch_size = 50
+        batch_size = 25
 
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
@@ -60,10 +84,7 @@ class GeminiRestEmbeddings(Embeddings):
                     for t in batch
                 ]
             }
-            resp = requests.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
-            if resp.status_code != 200:
-                raise RuntimeError(f"Gemini embedding API error ({resp.status_code}): {resp.text[:300]}")
-            data = resp.json()
+            data = self._post_with_retry(url, payload)
             embeddings = data.get("embeddings") or []
             if len(embeddings) != len(batch):
                 raise RuntimeError(
@@ -83,10 +104,8 @@ class GeminiRestEmbeddings(Embeddings):
             "taskType": "RETRIEVAL_QUERY",
             "outputDimensionality": self.dimension,
         }
-        resp = requests.post(url, headers=self._headers(), json=payload, timeout=self.timeout)
-        if resp.status_code != 200:
-            raise RuntimeError(f"Gemini embedding API error ({resp.status_code}): {resp.text[:300]}")
-        values = (resp.json().get("embedding") or {}).get("values") or []
+        data = self._post_with_retry(url, payload)
+        values = (data.get("embedding") or {}).get("values") or []
         return _l2_normalize(values)
 
 

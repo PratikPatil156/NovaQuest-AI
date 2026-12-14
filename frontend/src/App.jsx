@@ -136,8 +136,11 @@ export default function App() {
           alert(`Some files failed to ingest:\n${failedDetails}`);
         }
       } else if (response.status !== 401) {
-        const errorData = await response.json();
-        alert(`Ingestion failed: ${errorData.detail || 'Server error'}`);
+        const errorData = await response.json().catch(() => ({}));
+        const fallbackMsg = response.status >= 502
+          ? 'Backend server timed out or is waking up. Please wait a few seconds and retry.'
+          : `Server error (${response.status})`;
+        alert(`Ingestion failed: ${errorData.detail || fallbackMsg}`);
       }
     } catch (error) {
       console.error('Error uploading files:', error);

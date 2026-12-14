@@ -193,8 +193,8 @@ function Sidebar({
             {docs.length === 0 ? (
               <div className="doc-empty-state">No documents indexed yet.</div>
             ) : filteredDocs.length > 0 ? (
-              filteredDocs.map((doc, idx) => (
-                <div key={`${doc}-${idx}`} className="doc-item" title={doc}>
+              filteredDocs.map((doc) => (
+                <div key={doc} className="doc-item" title={doc}>
                   <div className="doc-info">
                     <svg className="doc-file-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />

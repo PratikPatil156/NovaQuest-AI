@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { useAuth } from './hooks/useAuth';
 import { apiUrl } from './services/apiClient';
 
@@ -48,15 +48,21 @@ export default function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [isConnecting, setIsConnecting] = useState(true);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const pendingDeletesRef = useRef(new Set());
+  const statsEpochRef = useRef(0);
 
   const onAuth = useCallback((accessToken, authUser) => {
     setIsConnecting(true);
+    pendingDeletesRef.current.clear();
+    statsEpochRef.current += 1;
     handleAuthSuccess(accessToken, authUser);
     setMessages(loadSavedMessages(authUser?.id));
   }, [handleAuthSuccess]);
 
   const onLogout = useCallback(() => {
     logout();
+    pendingDeletesRef.current.clear();
+    statsEpochRef.current += 1;
     setMessages([]);
     setStats(EMPTY_STATS);
     setIsConnecting(true);
@@ -82,17 +88,28 @@ export default function App() {
     }
   }, [messages, user?.id]);
 
+  const userId = user?.id;
+
   useEffect(() => {
-    if (!token || !user) return undefined;
+    if (!token || !userId) return undefined;
     let isMounted = true;
 
     const loadStats = async () => {
+      const requestEpoch = statsEpochRef.current;
       try {
         const response = await authFetch('/api/stats');
-        if (!isMounted) return;
+        if (!isMounted || requestEpoch !== statsEpochRef.current) return;
         if (response.ok) {
           const data = await response.json();
-          if (isMounted) setStats(data);
+          if (!isMounted || requestEpoch !== statsEpochRef.current) return;
+          const visibleDocs = (data.documents || []).filter(
+            (doc) => !pendingDeletesRef.current.has(doc)
+          );
+          setStats({
+            ...data,
+            documents: visibleDocs,
+            chunk_count: visibleDocs.length === 0 ? 0 : data.chunk_count,
+          });
         } else {
           setStats((prev) => ({ ...prev, connected: false }));
         }
@@ -110,7 +127,7 @@ export default function App() {
       isMounted = false;
       clearInterval(interval);
     };
-  }, [token, user, authFetch]);
+  }, [token, userId, authFetch]);
 
   const handleUpload = async (files) => {
     if (files.length === 0) return;
@@ -161,11 +178,15 @@ export default function App() {
       }
 
       if (result.status >= 200 && result.status < 300 && result.data) {
+        statsEpochRef.current += 1;
+        const visibleDocs = (result.data.documents || []).filter(
+          (doc) => !pendingDeletesRef.current.has(doc)
+        );
         setStats((prev) => ({
           ...prev,
           connected: true,
-          chunk_count: result.data.chunk_count,
-          documents: result.data.documents,
+          chunk_count: visibleDocs.length === 0 ? 0 : result.data.chunk_count,
+          documents: visibleDocs,
         }));
         if (result.data.summary?.failed_count > 0) {
           const failedDetails = (result.data.details || [])
@@ -190,42 +211,55 @@ export default function App() {
   };
 
   const handleDeleteDoc = async (filename) => {
-    const previousDocs = stats.documents || [];
-    const previousChunkCount = stats.chunk_count;
-    const optimisticDocs = previousDocs.filter((doc) => doc !== filename);
+    if (pendingDeletesRef.current.has(filename)) return;
+    pendingDeletesRef.current.add(filename);
+    statsEpochRef.current += 1;
 
-    setStats((prev) => ({
-      ...prev,
-      documents: (prev.documents || []).filter((doc) => doc !== filename),
-      chunk_count: optimisticDocs.length === 0 ? 0 : prev.chunk_count,
-    }));
+    setStats((prev) => {
+      const remaining = (prev.documents || []).filter((doc) => doc !== filename);
+      return {
+        ...prev,
+        documents: remaining,
+        chunk_count: remaining.length === 0 ? 0 : prev.chunk_count,
+      };
+    });
 
     try {
       const response = await authFetch(`/api/documents/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
       });
+      pendingDeletesRef.current.delete(filename);
+      statsEpochRef.current += 1;
+
       if (response.ok) {
         const result = await response.json();
+        const visibleDocs = (result.documents || []).filter(
+          (doc) => !pendingDeletesRef.current.has(doc)
+        );
         setStats((prev) => ({
           ...prev,
           connected: true,
-          chunk_count: result.chunk_count,
-          documents: result.documents,
+          chunk_count: visibleDocs.length === 0 ? 0 : result.chunk_count,
+          documents: visibleDocs,
         }));
       } else if (response.status !== 401) {
         setStats((prev) => ({
           ...prev,
-          documents: previousDocs,
-          chunk_count: previousChunkCount,
+          documents: prev.documents?.includes(filename)
+            ? prev.documents
+            : [...(prev.documents || []), filename].sort(),
         }));
         alert('Could not delete document.');
       }
     } catch (error) {
+      pendingDeletesRef.current.delete(filename);
+      statsEpochRef.current += 1;
       console.error('Error deleting document:', error);
       setStats((prev) => ({
         ...prev,
-        documents: previousDocs,
-        chunk_count: previousChunkCount,
+        documents: prev.documents?.includes(filename)
+          ? prev.documents
+          : [...(prev.documents || []), filename].sort(),
       }));
       alert('Network error deleting document.');
     }
@@ -233,9 +267,12 @@ export default function App() {
 
   const handleResetDb = async () => {
     setIsResetting(true);
+    statsEpochRef.current += 1;
     try {
       const response = await authFetch('/api/reset', { method: 'POST' });
       if (response.ok) {
+        pendingDeletesRef.current.clear();
+        statsEpochRef.current += 1;
         setStats((prev) => ({ ...prev, connected: true, chunk_count: 0, documents: [] }));
         setMessages([]);
       } else if (response.status !== 401) {

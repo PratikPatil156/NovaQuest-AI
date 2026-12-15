@@ -245,7 +245,15 @@
 }
 
 /* Chat Mockup */
+.landing-hero-copy,
+.landing-hero-mockup {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .landing-mockup-card {
+  width: 100%;
+  min-width: 0;
   background: var(--lp-surface);
   border: 1px solid var(--lp-border);
   border-radius: 14px;
@@ -312,6 +320,7 @@
 }
 
 .landing-mockup-answer {
+  min-width: 0;
   background: var(--lp-surface-inner);
   border: 1px solid var(--lp-border);
   border-radius: 10px;
@@ -349,6 +358,11 @@
   padding: 8px 10px 8px 0;
   border-bottom: 1px solid rgba(28, 39, 64, 0.55);
   white-space: nowrap;
+}
+
+.landing-mockup-table th:last-child,
+.landing-mockup-table td:last-child {
+  padding-right: 0;
 }
 
 .landing-mockup-table tbody tr:last-child td {
@@ -637,6 +651,23 @@
 
   .landing-mockup-answer {
     padding: 12px;
+  }
+
+  .landing-mockup-table {
+    font-size: 0.72rem;
+    table-layout: auto;
+  }
+
+  .landing-mockup-table th,
+  .landing-mockup-table td {
+    white-space: normal;
+    word-break: break-word;
+    padding: 7px 8px 7px 0;
+    line-height: 1.35;
+  }
+
+  .landing-mockup-source {
+    font-size: 0.68rem;
   }
 
   .landing-section {
